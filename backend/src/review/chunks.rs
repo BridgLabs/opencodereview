@@ -1655,8 +1655,8 @@ pub(crate) fn frozen_omittable_paths(inputs: &ReviewInputs, changed: &[String]) 
 }
 
 /// Changed paths the archive left out as generated, binary or oversized: skipped without review.
-/// Private paths and offline submodules or symlinks are not among them, so a pull request that
-/// only changes those still fails explicitly.
+/// Private paths, submodules and symlinks are not among them, so a pull request that only changes
+/// those still fails explicitly.
 pub(crate) fn frozen_unreviewable_paths(
     inputs: &ReviewInputs,
     changed: &[String],
@@ -1685,7 +1685,7 @@ fn frozen_paths_where(
                 )
             )
     };
-    let omittable = |entry: &crate::review_archive::Entry| !private(entry) && omittable_entry(inputs, entry);
+    let omittable = |entry: &crate::review_archive::Entry| !private(entry) && omittable_entry(entry);
     changed
         .iter()
         .filter(|path| {
@@ -1704,21 +1704,21 @@ fn frozen_paths_where(
         .collect()
 }
 
-fn omittable_entry(inputs: &ReviewInputs, entry: &crate::review_archive::Entry) -> bool {
-    // Offline, a submodule or symlink has no content to review: nothing pins what it points at.
-    (inputs.offline && matches!(entry.exclusion, Some(crate::review_archive::Exclusion::NonRegular)))
-        || matches!(
-            entry.exclusion,
-            Some(
-                crate::review_archive::Exclusion::PrivateConfiguration
-                    | crate::review_archive::Exclusion::PrivatePath
-                    | crate::review_archive::Exclusion::Generated
-                    | crate::review_archive::Exclusion::BinaryPath
-                    | crate::review_archive::Exclusion::Binary
-                    | crate::review_archive::Exclusion::NonUtf8
-                    | crate::review_archive::Exclusion::Oversized
-            )
+fn omittable_entry(entry: &crate::review_archive::Entry) -> bool {
+    // A submodule or symlink has no content in the archive, so it leaves a mixed review like a binary.
+    matches!(
+        entry.exclusion,
+        Some(
+            crate::review_archive::Exclusion::NonRegular
+                | crate::review_archive::Exclusion::PrivateConfiguration
+                | crate::review_archive::Exclusion::PrivatePath
+                | crate::review_archive::Exclusion::Generated
+                | crate::review_archive::Exclusion::BinaryPath
+                | crate::review_archive::Exclusion::Binary
+                | crate::review_archive::Exclusion::NonUtf8
+                | crate::review_archive::Exclusion::Oversized
         )
+    )
 }
 
 pub(crate) fn build_review_map(
