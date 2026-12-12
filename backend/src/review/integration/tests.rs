@@ -170,6 +170,43 @@ fn offline_submodules_and_symlinks_are_never_skipped_as_unreviewable() {
 }
 
 #[test]
+fn symlinks_and_submodules_are_left_out_of_a_mixed_online_review() {
+    let files = vec![
+        "src/media.ts".to_string(),
+        "public/font.woff2".to_string(),
+        "libs/vendored-sdk".to_string(),
+    ];
+    let mut inputs = frozen_inputs(&[(files[0].clone(), LINE.to_string())]);
+    assert!(!inputs.offline);
+    let scope = inputs.frozen.as_ref().unwrap().archive.scope().clone();
+    let source = |path: &str, mode: &str, bytes: u64| crate::review_archive::SourceEntry {
+        path: path.into(),
+        revision: HEAD.into(),
+        mode: mode.into(),
+        git_blob_id: "d".repeat(40),
+        bytes,
+    };
+    let sources = vec![
+        source(&files[0], "100644", LINE.len() as u64),
+        source(&files[1], "120000", 12),
+        source(&files[2], "160000", 0),
+    ];
+    let archive = crate::review_archive::Archive::build(scope, sources, &AtomicBool::new(false), |entry| {
+        assert_eq!(entry.mode, "100644", "a link has no content to open");
+        Ok(LINE.as_bytes().to_vec())
+    })
+    .unwrap();
+    inputs.frozen = Some(std::sync::Arc::new(frozen::FrozenContext::new(archive)));
+    let (root, context, map, diff) = fixture(-22071, &inputs, &files);
+    assert_eq!(map.reviewable_files, vec!["src/media.ts"]);
+    assert_eq!(map.omitted_noise_files, files[1..].to_vec());
+    frozen::prepare_stage(&inputs, &context, &map.reviewable_files, &diff, MERGE_BASE).unwrap();
+    // A pull request that only changes links still fails explicitly instead of being skipped.
+    assert!(frozen_unreviewable_paths(&inputs, &files[1..]).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn lockfiles_are_left_out_of_a_mixed_review_and_its_risk_triggers() {
     let files = vec!["src/media.ts".to_string(), "package-lock.json".to_string()];
     let inputs = frozen_inputs(
