@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-12
+
+### Fixed
+
+- Review pull requests that add or change a symlink or a submodule next to other files. Before, the
+  review failed with "Evidence path is excluded by policy: NonRegular"; now the link is left out
+  like a binary file and the other files are reviewed.
+
 ## [0.4.1] - 2026-11-18
 
 ### Fixed
@@ -228,7 +236,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Source-available project files: PolyForm Small Business 1.0.0 license, NOTICE, contributing guide, code of
   conduct, security policy, issue and pull request templates.
 
-[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/BridgLabs/opencodereview/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/BridgLabs/opencodereview/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/BridgLabs/opencodereview/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/BridgLabs/opencodereview/compare/v0.2.0...v0.3.0
