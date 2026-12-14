@@ -148,19 +148,9 @@ pub(crate) fn start_review_job_with_intent(
                         return Err("cancelled".into());
                     }
                     let adopted = with_db_raw(&state, |db| {
-                        if !db
-                            .review_run_by_id(run_id)?
-                            .is_some_and(|run| matches!(run.status.as_str(), "running" | "pending"))
-                        {
-                            return Err("cancelled".to_string());
-                        }
-                        let adopted = db.adopt_live_pr_head(pr_id, &head_sha, &live.head_sha)?;
-                        if adopted {
-                            db.supersede_review_run_without_changing_pr(run_id, RESTART_ON_LIVE_HEAD)?;
-                            db.supersede_review_runs(pr_id)?;
-                        }
-                        Ok(adopted)
-                    })?;
+                        db.adopt_live_pr_head(run_id, pr_id, &head_sha, &live.head_sha, RESTART_ON_LIVE_HEAD)
+                    })?
+                    .ok_or("cancelled")?;
                     return Err(if adopted {
                         RESTART_ON_LIVE_HEAD.into()
                     } else {

@@ -38,16 +38,46 @@ impl Database {
         self.conn.execute("UPDATE pull_requests SET base_ref = $2, base_sha = $3, is_stacked = CASE WHEN default_branch IS NOT NULL AND default_branch != $2 THEN 1 ELSE 0 END, updated_at = $4 WHERE id = $1 AND head_sha = $5", params![pr_id, scope.base_ref, scope.base_sha, now_millis(), scope.head_sha]).map(|count| count == 1).map_err(|error| error.to_string())
     }
 
-    /// Moves an open PR from the head the caller saw to the live head; the base is left for
+    /// Moves an open PR from the head a still-active run saw to the live head and supersedes that
+    /// run, in one transaction. `None` means the run is no longer active (cancelled); `Some(false)`
+    /// means the PR changed or closed meanwhile, and nothing was written. The base is left for
     /// preparation to compare and refresh, so a changed base still invalidates the scope.
-    pub fn adopt_live_pr_head(&self, pr_id: i64, seen_head: &str, live_head: &str) -> Result<bool, String> {
-        self.conn
+    pub fn adopt_live_pr_head(
+        &self,
+        run_id: i64,
+        pr_id: i64,
+        seen_head: &str,
+        live_head: &str,
+        reason: &str,
+    ) -> Result<Option<bool>, String> {
+        let tx = self.conn.unchecked_transaction().map_err(|error| error.to_string())?;
+        self.lock_pull_request(pr_id)?;
+        let now = now_millis();
+        let superseded = self
+            .conn
+            .execute(
+                "UPDATE review_runs SET status = 'superseded', outcome = $2, updated_at = $3
+                 WHERE id = $1 AND status IN ('pending', 'running')",
+                params![run_id, reason, now],
+            )
+            .map_err(|error| error.to_string())?;
+        if superseded == 0 {
+            return Ok(None);
+        }
+        let adopted = self
+            .conn
             .execute(
                 "UPDATE pull_requests SET head_sha = $3, updated_at = $4 WHERE id = $1 AND head_sha = $2 AND LOWER(state) = 'open'",
-                params![pr_id, seen_head, live_head, now_millis()],
+                params![pr_id, seen_head, live_head, now],
             )
-            .map(|count| count == 1)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?
+            == 1;
+        if !adopted {
+            return Ok(Some(false));
+        }
+        self.supersede_review_runs(pr_id)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(Some(true))
     }
 
     pub fn pr_review_start_state(&self, pr_id: i64) -> Result<(String, String, Option<String>), String> {
