@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-14
+
+### Fixed
+
+- Re-run a review on the pull request's latest commit when it was pushed after the last poll.
+  Before, Re-run stopped at Context as Superseded every time until the next poll caught the new
+  commit.
+
 ## [0.4.2] - 2026-12-12
 
 ### Fixed
@@ -236,7 +244,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Source-available project files: PolyForm Small Business 1.0.0 license, NOTICE, contributing guide, code of
   conduct, security policy, issue and pull request templates.
 
-[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/BridgLabs/opencodereview/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/BridgLabs/opencodereview/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/BridgLabs/opencodereview/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/BridgLabs/opencodereview/compare/v0.3.0...v0.4.0
