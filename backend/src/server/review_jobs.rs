@@ -144,7 +144,16 @@ pub(crate) fn start_review_job_with_intent(
                 // A requested review follows the head GitHub reports instead of failing on the
                 // one the poller last stored, which may lag behind a fresh push.
                 ReviewTargetChange::HeadChanged if fresh_request => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
                     let adopted = with_db_raw(&state, |db| {
+                        if !db
+                            .review_run_by_id(run_id)?
+                            .is_some_and(|run| matches!(run.status.as_str(), "running" | "pending"))
+                        {
+                            return Err("cancelled".to_string());
+                        }
                         let adopted = db.adopt_live_pr_head(pr_id, &head_sha, &live.head_sha)?;
                         if adopted {
                             db.supersede_review_run_without_changing_pr(run_id, RESTART_ON_LIVE_HEAD)?;
@@ -269,7 +278,7 @@ pub(crate) fn start_review_job_with_intent(
                 if let Ok(mut jobs) = state.review_jobs.lock() {
                     jobs.remove(&pr_id);
                 }
-                if error == RESTART_ON_LIVE_HEAD {
+                if error == RESTART_ON_LIVE_HEAD && !cancel.load(Ordering::Relaxed) {
                     let restart = start_review_job_with_intent(&state, pr_id, force_full, reprocess);
                     if let Err(error) =
                         restart.or_else(|error| if error == ALREADY_RUNNING { Ok(()) } else { Err(error) })
