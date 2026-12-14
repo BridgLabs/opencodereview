@@ -2466,3 +2466,21 @@ fn a_run_with_only_excluded_files_is_skipped_not_failed_or_clean() {
         .unwrap()
         .is_none_or(|result| result.effective_state != "clean"));
 }
+
+#[test]
+fn adopt_live_pr_head_moves_only_an_open_pr_from_the_seen_head() {
+    let db = Db::for_test().open().unwrap();
+    db.ensure_temp_repo_for_index(1, "acme/repo").unwrap();
+    db.conn.execute("INSERT INTO pull_requests (repo_id,number,title,author,head_sha,base_ref,base_sha,review_lane,last_synced_at,created_at,updated_at) VALUES (1,1,'PR','author','old','main','base','manual_required',1,1,1)", []).unwrap();
+    let pr_id = db.conn.last_insert_rowid();
+    assert!(!db.adopt_live_pr_head(pr_id, "other", "new").unwrap());
+    assert!(db.adopt_live_pr_head(pr_id, "old", "new").unwrap());
+    assert_eq!(db.pr_review_start_state(pr_id).unwrap().0, "new");
+    db.conn
+        .execute(
+            "UPDATE pull_requests SET state = 'closed' WHERE id = $1",
+            params![pr_id],
+        )
+        .unwrap();
+    assert!(!db.adopt_live_pr_head(pr_id, "new", "newer").unwrap());
+}

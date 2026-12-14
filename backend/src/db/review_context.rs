@@ -38,6 +38,18 @@ impl Database {
         self.conn.execute("UPDATE pull_requests SET base_ref = $2, base_sha = $3, is_stacked = CASE WHEN default_branch IS NOT NULL AND default_branch != $2 THEN 1 ELSE 0 END, updated_at = $4 WHERE id = $1 AND head_sha = $5", params![pr_id, scope.base_ref, scope.base_sha, now_millis(), scope.head_sha]).map(|count| count == 1).map_err(|error| error.to_string())
     }
 
+    /// Moves an open PR from the head the caller saw to the live head; the base is left for
+    /// preparation to compare and refresh, so a changed base still invalidates the scope.
+    pub fn adopt_live_pr_head(&self, pr_id: i64, seen_head: &str, live_head: &str) -> Result<bool, String> {
+        self.conn
+            .execute(
+                "UPDATE pull_requests SET head_sha = $3, updated_at = $4 WHERE id = $1 AND head_sha = $2 AND LOWER(state) = 'open'",
+                params![pr_id, seen_head, live_head, now_millis()],
+            )
+            .map(|count| count == 1)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn pr_review_start_state(&self, pr_id: i64) -> Result<(String, String, Option<String>), String> {
         self.conn
             .query_row(
