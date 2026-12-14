@@ -9,6 +9,9 @@ pub(crate) fn supersede_active_review(db: &Database, pr_id: i64, job: &ReviewJob
     Ok(())
 }
 
+const RESTART_ON_LIVE_HEAD: &str = "Review restarted on the new PR head";
+const ALREADY_RUNNING: &str = "A review is already running for this PR.";
+
 pub(crate) fn start_review_job(state: &SharedState, pr_id: i64, force_full: bool) -> Result<(), String> {
     start_review_job_with_intent(state, pr_id, force_full, false)
 }
@@ -26,7 +29,7 @@ pub(crate) fn start_review_job_with_intent(
         .lock()
         .map_err(|_| "review job lock poisoned".to_string())?;
     if active_jobs.contains_key(&pr_id) {
-        return Err("A review is already running for this PR.".to_string());
+        return Err(ALREADY_RUNNING.to_string());
     }
     let settings = with_db_raw(state, |db| db.settings())?;
     let replayed_revision = if fresh_request {
@@ -138,6 +141,22 @@ pub(crate) fn start_review_job_with_intent(
             let live = github::live_pr_state_cancellable(&full_name, number, &cancel)?;
             match classify_review_target(&live, &head_sha) {
                 ReviewTargetChange::Current => {}
+                // A requested review follows the head GitHub reports instead of failing on the
+                // one the poller last stored, which may lag behind a fresh push.
+                ReviewTargetChange::HeadChanged if fresh_request => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
+                    let adopted = with_db_raw(&state, |db| {
+                        db.adopt_live_pr_head(run_id, pr_id, &head_sha, &live.head_sha, RESTART_ON_LIVE_HEAD)
+                    })?
+                    .ok_or("cancelled")?;
+                    return Err(if adopted {
+                        RESTART_ON_LIVE_HEAD.into()
+                    } else {
+                        "PR changed during preparation".into()
+                    });
+                }
                 change => {
                     with_db_raw(&state, |db| {
                         if change == ReviewTargetChange::HeadChanged {
@@ -248,6 +267,17 @@ pub(crate) fn start_review_job_with_intent(
                 });
                 if let Ok(mut jobs) = state.review_jobs.lock() {
                     jobs.remove(&pr_id);
+                }
+                if error == RESTART_ON_LIVE_HEAD && !cancel.load(Ordering::Relaxed) {
+                    let restart = start_review_job_with_intent(&state, pr_id, force_full, reprocess);
+                    if let Err(error) =
+                        restart.or_else(|error| if error == ALREADY_RUNNING { Ok(()) } else { Err(error) })
+                    {
+                        let _ = with_db_raw(&state, |db| {
+                            db.restore_review_intent(pr_id, force_full, reprocess)?;
+                            db.set_pr_lane(pr_id, "failed", Some(&format!("Review restart failed: {error}")))
+                        });
+                    }
                 }
             }
         }

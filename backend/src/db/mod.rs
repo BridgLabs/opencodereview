@@ -949,6 +949,10 @@ mod tests;
 mod concurrency_tests;
 
 #[cfg(test)]
+#[path = "review_context_tests.rs"]
+mod review_context_tests;
+
+#[cfg(test)]
 #[path = "engines_tests.rs"]
 mod engines_tests;
 
