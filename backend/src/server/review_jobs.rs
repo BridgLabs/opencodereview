@@ -126,6 +126,9 @@ pub(crate) fn start_review_job_with_intent(
     spawn_queue_acknowledgements(state.config.db.clone());
     let state = state.clone();
     thread::spawn(move || {
+        // Declared before the lease so it drops after it: once this run ends, the archive of the
+        // run it replaces is freed now instead of at the next hourly pass.
+        let _retention = WakeRetention(state.clone());
         let _archive_lease = state.archive_leases.acquire(run_id);
         let preparation = (|| -> Result<review::ReviewInputs, String> {
             let repo_path = ensure_repo_checkout_cancellable(&state.config.repos_dir, &repo, &cancel)?;
@@ -283,4 +286,12 @@ pub(crate) fn start_review_job_with_intent(
         }
     });
     Ok(())
+}
+
+struct WakeRetention(SharedState);
+
+impl Drop for WakeRetention {
+    fn drop(&mut self) {
+        super::wake_retention_worker(&self.0);
+    }
 }

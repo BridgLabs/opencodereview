@@ -192,6 +192,7 @@ fn retention_worker_preserves_unmerged_and_recently_merged_prs() {
     db.mark_pr_terminal(pr_closed, "closed", "Closed without merge")
         .unwrap();
     let run_closed = db.start_review_skeleton_with(pr_closed, Some("carol")).unwrap();
+    db.set_review_run_running(run_closed, "[]").unwrap();
     db.finish_review_run(run_closed, "Done", None, "[]").unwrap();
     let archive_closed = sample_archive("closed");
     store
@@ -231,19 +232,75 @@ fn retention_worker_preserves_unmerged_and_recently_merged_prs() {
     let cancel = AtomicBool::new(false);
     let result = coordinator.perform_maintenance(&cancel).unwrap();
 
-    assert_eq!(result.packages_removed, 0);
-    assert_eq!(result.bytes_removed, 0);
-    assert_eq!(result.deferrals, 3);
-    assert_eq!(store.list_artifacts().unwrap().len(), 3);
-
-    // The default purges merged code as soon as the merge is confirmed; open and closed stay.
-    db.save_setting_value("review_archive_retention_days", "0").unwrap();
-    let result = coordinator.perform_maintenance(&cancel).unwrap();
+    // A closed pull request can no longer be reviewed: its code goes at once.
     assert_eq!(result.packages_removed, 1);
     assert_eq!(result.deferrals, 2);
     let remaining = store.list_artifacts().unwrap();
     assert_eq!(remaining.len(), 2);
-    assert!(!remaining.iter().any(|(id, _)| *id == archive_recent.descriptor().id));
+    assert!(!remaining.iter().any(|(id, _)| *id == archive_closed.descriptor().id));
+
+    // The default purges merged code as soon as the merge is confirmed; the open PR's latest run stays.
+    db.save_setting_value("review_archive_retention_days", "0").unwrap();
+    let result = coordinator.perform_maintenance(&cancel).unwrap();
+    assert_eq!(result.packages_removed, 1);
+    assert_eq!(result.deferrals, 1);
+    let remaining = store.list_artifacts().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, archive_open.descriptor().id);
+}
+
+#[test]
+fn retention_worker_keeps_only_the_latest_finished_run_of_an_open_pr() {
+    let dir = Directory::new();
+    let (db, mut store, coordinator) = setup_env(&dir);
+    let pr_id = db
+        .upsert_pull_request(&PullRequestInput {
+            repo_id: 1,
+            number: 301,
+            title: "Open PR with re-runs".into(),
+            author: "erin".into(),
+            author_avatar_url: None,
+            is_draft: false,
+            head_sha: "head_rerun".into(),
+            base_sha: None,
+            base_ref: Some("main".into()),
+            head_ref: Some("feature".into()),
+            default_branch: Some("main".into()),
+            url: None,
+            lane: "reviewing".into(),
+            status_reason: None,
+        })
+        .unwrap();
+    let first = db.start_review_skeleton_with(pr_id, Some("erin")).unwrap();
+    db.set_review_run_running(first, "[]").unwrap();
+    db.finish_review_run(first, "Done", None, "[]").unwrap();
+    let first_archive = sample_archive("first_run");
+    store
+        .deposit_and_link(&first_archive, &format!("review:{first}"))
+        .unwrap();
+    // New commits supersede the unpublished first review.
+    db.supersede_review_runs(pr_id).unwrap();
+    let second = db.start_review_skeleton_with(pr_id, Some("erin")).unwrap();
+    let second_archive = sample_archive("second_run");
+    store
+        .deposit_and_link(&second_archive, &format!("review:{second}"))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // While the newer run is in flight, the finished one stays.
+    let result = coordinator.perform_maintenance(&cancel).unwrap();
+    assert_eq!(result.packages_removed, 0);
+    assert_eq!(store.list_artifacts().unwrap().len(), 2);
+
+    // Once it finishes, only its archive is kept.
+    db.set_review_run_running(second, "[]").unwrap();
+    db.finish_review_run(second, "Done", None, "[]").unwrap();
+    let result = coordinator.perform_maintenance(&cancel).unwrap();
+    assert_eq!(result.packages_removed, 1);
+    let remaining = store.list_artifacts().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, second_archive.descriptor().id);
+    assert!(db.review_run_by_id(first).unwrap().is_some());
 }
 
 #[test]

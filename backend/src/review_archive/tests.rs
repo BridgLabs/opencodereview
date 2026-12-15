@@ -863,7 +863,7 @@ fn archive_store_rejects_expired_uploads_and_quota_without_evicting_history() {
             &other.manifest_bytes().unwrap(),
             crate::sandbox::now() + 90_000
         ),
-        Err(Error::Budget)
+        Err(Error::StoreFull { .. })
     ));
     assert!(store.load(&descriptor).is_ok());
 }
