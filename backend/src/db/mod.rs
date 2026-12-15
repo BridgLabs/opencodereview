@@ -29,6 +29,8 @@ mod skills;
 mod usage_report;
 pub use accounts::AiAccount;
 pub use handle::Db;
+/// Review run statuses of work still in flight, which may still read its frozen code.
+pub const IN_FLIGHT_REVIEW_RUN_STATUSES: [&str; 5] = ["pending", "running", "posting", "queued", "cancelling"];
 pub(crate) use handle::ARCHIVE_GATE_KEY;
 pub use instances::{INSTANCE_HEARTBEAT, INSTANCE_TIMEOUT_MS};
 pub use usage_report::{UsageFilter, USAGE_RANGES};

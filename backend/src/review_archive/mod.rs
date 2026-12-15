@@ -26,6 +26,8 @@ pub enum Error {
     Integrity,
     #[error("Frozen evidence exceeds its approved budget")]
     Budget,
+    #[error("Review archive storage is full ({used_mib} of {quota_mib} MiB in use). Archives of merged, closed and superseded reviews are cleared automatically; run the review again in a few minutes")]
+    StoreFull { used_mib: u64, quota_mib: u64 },
     #[error("Frozen evidence {resource} exceeds its approved budget: {actual} > {limit} {unit}")]
     Limit {
         resource: &'static str,

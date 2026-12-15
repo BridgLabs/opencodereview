@@ -174,6 +174,10 @@ impl ArchiveStore {
 
     fn reserve(conn: &Conn, root: &Path, bytes: u64) -> Result<(), Error> {
         let recorded: u64 = conn.query_row("SELECT (COALESCE((SELECT SUM(bytes) FROM archive.artifacts), 0) + COALESCE((SELECT SUM(reservation) FROM archive.uploads), 0))::BIGINT", [], |row| row.get(0)).map_err(|_| Error::Preparation)?;
+        let full = |used: u64| Error::StoreFull {
+            used_mib: used / (1024 * 1024),
+            quota_mib: STORE_QUOTA / (1024 * 1024),
+        };
         let mut pending = vec![root.to_path_buf()];
         let mut actual = 0u64;
         while let Some(path) = pending.pop() {
@@ -192,9 +196,9 @@ impl ArchiveStore {
             };
             #[cfg(not(unix))]
             let size = meta.len().saturating_add(4096);
-            actual = actual.checked_add(size).ok_or(Error::Budget)?;
+            actual = actual.saturating_add(size);
             if actual > STORE_QUOTA {
-                return Err(Error::Budget);
+                return Err(full(actual));
             }
         }
         if recorded
@@ -202,7 +206,7 @@ impl ArchiveStore {
             .checked_add(bytes)
             .is_none_or(|total| total > STORE_QUOTA)
         {
-            return Err(Error::Budget);
+            return Err(full(recorded.max(actual)));
         }
         Ok(())
     }

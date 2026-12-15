@@ -464,6 +464,17 @@ impl Database {
             .map_err(|error| error.to_string())
     }
 
+    /// Whether a run newer than `run_id` on the same pull request has finished.
+    pub fn later_finished_review_run_exists(&self, pr_id: i64, run_id: i64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM review_runs WHERE pr_id = $1 AND id > $2 AND LOWER(status) <> ALL($3))",
+                params![pr_id, run_id, &super::IN_FLIGHT_REVIEW_RUN_STATUSES[..]],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn find_candidate_prs_for_merge_backfill(&self, run_ids: &[i64]) -> Result<Vec<(i64, String, i64)>, String> {
         if run_ids.is_empty() {
             return Ok(Vec::new());

@@ -347,33 +347,30 @@ impl RetentionCoordinator {
         Ok((removed_packages, removed_bytes, deferrals))
     }
 
+    /// A finished run's frozen code is needed only while its pull request can still be reviewed
+    /// from it: it goes once the pull request is merged (after the retention period) or closed,
+    /// or once a later run on the same pull request has finished. Each open pull request keeps
+    /// its latest finished run's archive; review results, audits and coverage are never touched.
     fn check_run_and_pr_eligibility(&self, db: &Database, run_id: i64, cutoff_ms: i64) -> Result<bool, String> {
         let Some((status, pr_id)) = db.review_run_retention_info(run_id)? else {
             return Ok(false); // Absent run
         };
-
-        // If run is still in-flight / non-terminal, preserve
-        if matches!(
-            status.to_ascii_lowercase().as_str(),
-            "pending" | "running" | "posting" | "preview"
-        ) {
+        // A preview is a finished review whose results still await action; it keeps its code.
+        let status = status.to_ascii_lowercase();
+        if status == "preview" || crate::db::IN_FLIGHT_REVIEW_RUN_STATUSES.contains(&status.as_str()) {
             return Ok(false);
         }
-
         let Some((state, merged_at)) = db.pr_retention_info(pr_id)? else {
             return Ok(false);
         };
-
-        let Some(merged_at_ms) = merged_at else {
-            return Ok(false); // Merge not confirmed
-        };
-
-        // Must be merged and merged_at <= cutoff_ms (inclusive comparison)
-        if state.eq_ignore_ascii_case("merged") && merged_at_ms <= cutoff_ms {
-            Ok(true)
-        } else {
-            Ok(false)
+        if state.eq_ignore_ascii_case("merged") {
+            // A merged pull request keeps its code for the retention period once the merge is confirmed.
+            return Ok(merged_at.is_some_and(|merged_at| merged_at <= cutoff_ms));
         }
+        if state.eq_ignore_ascii_case("closed") {
+            return Ok(true);
+        }
+        db.later_finished_review_run_exists(pr_id, run_id)
     }
 
     fn backfill_merges(&self, store: &ArchiveStore, db: &Database, cancel: &AtomicBool) -> Result<(), String> {

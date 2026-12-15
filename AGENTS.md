@@ -71,7 +71,7 @@ bench/                                   Public benchmark adapters (ReviewBench,
 - With `review_lens_pass` on, each stage gets one lens execution after its report validates. The lens only adds findings, its report is validated on its own and again once merged, and any lens failure leaves the first report as it stands.
 - A review with a time budget (only `ocr-bench` gives one) starts the lens, an output repair or a final integration batch only while the work it still requires fits before the deadline. Without time for a repair, the invalid points are dropped instead; a batch left out keeps its candidates' chunk-validated comments, marked unconfirmed. Without a budget every step runs.
 - Publication is idempotent and bound to the exact validated selection. Nothing approves automatically.
-- Archive retention deletes only frozen code of merged pull requests; never delete review results, audits, Git data or coverage.
+- Archive retention deletes only frozen code no review still needs: that of merged pull requests (after the retention period), of closed pull requests, and of finished runs that a later finished run on the same pull request replaces. A run in flight or awaiting action keeps its code. Never delete review results, audits, Git data or coverage.
 
 ## Runtime
 
