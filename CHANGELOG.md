@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-15
+
+### Fixed
+
+- Stop reviews from failing with "Frozen evidence exceeds its approved budget" once the review
+  archive storage fills up. Before, only merged pull requests freed their frozen code, so open and
+  closed pull requests and every re-run kept adding archives until no review could start. Now a
+  closed pull request frees its code, an open pull request keeps only its latest finished review's
+  code, and storage is cleared as each review ends. A full store now says so plainly.
+
 ## [0.4.3] - 2026-12-14
 
 ### Fixed
@@ -244,7 +254,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Source-available project files: PolyForm Small Business 1.0.0 license, NOTICE, contributing guide, code of
   conduct, security policy, issue and pull request templates.
 
-[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/BridgLabs/opencodereview/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/BridgLabs/opencodereview/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/BridgLabs/opencodereview/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/BridgLabs/opencodereview/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/BridgLabs/opencodereview/compare/v0.4.0...v0.4.1
