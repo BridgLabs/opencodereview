@@ -6,7 +6,9 @@ name: Provider CLI canary
 # sandbox smoke. It needs no account and calls no model (docker/provider-cli-canary.py).
 #
 # The `alert` job opens one issue on the second failed run in a row, because a release download
-# can fail once, and closes it after a run that passes.
+# can fail once, and closes it after a run that passes. When a run passes with releases newer than
+# the pins, the `bump` job pins exactly those releases on one reused branch and opens, or updates,
+# its pull request, so bump pull requests never pile up.
 on:
   schedule:
     - cron: "17 */6 * * *"
@@ -26,6 +28,8 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+    outputs:
+      versions: ${{ steps.resolve.outputs.versions }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,9 +37,16 @@ jobs:
           persist-credentials: false
 
       - name: Resolve the newest releases
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B docker/provider-cli-canary.py resolve > "$RUNNER_TEMP/cli-versions.env"
+        run: |
+          python3 -B docker/provider-cli-canary.py resolve > "$RUNNER_TEMP/cli-versions.env"
+          {
+            echo "versions<<CLI_VERSIONS"
+            cat "$RUNNER_TEMP/cli-versions.env"
+            echo "CLI_VERSIONS"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build the images with the newest CLIs
         run: |
@@ -50,6 +61,60 @@ jobs:
 
       - name: Runner sandbox smoke
         run: python3 -u docker/runner-smoke.py
+
+  bump:
+    name: Propose the newest pins
+    needs: canary
+    if: needs.canary.result == 'success' && github.repository == 'BridgLabs/opencodereview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Pull requests opened with the workflow token start no workflows; a PROVIDER_PINS_TOKEN secret
+    # (a fine-grained token with contents and pull-requests write) makes CI run on them.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.PROVIDER_PINS_TOKEN || github.token }}
+
+      - name: Pin the releases the canary passed
+        env:
+          VERSIONS: ${{ needs.canary.outputs.versions }}
+        run: |
+          printf '%s\n' "$VERSIONS" > "$RUNNER_TEMP/cli-versions.env"
+          python3 -B docker/provider-cli-canary.py pin "$RUNNER_TEMP/cli-versions.env" > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.PROVIDER_PINS_TOKEN || github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch=automation/provider-cli-pins
+          if git diff --quiet -- docker/Dockerfile; then
+            echo "Every pin is already the newest release."
+            exit 0
+          fi
+          changed=$(paste -sd ';' "$RUNNER_TEMP/changed.txt" | sed 's/;/, /g; s/ -> / → /g')
+          printf '### Changed\n\n- Update the AI CLIs in the image: %s.\n' "$changed" > "changelog.d/${branch//\//-}.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git add docker/Dockerfile changelog.d
+          git commit -m "build(docker): update the pinned AI CLIs" -m "$changed"
+          git push --force origin "$branch"
+          body="The provider CLI canary passed with these releases: $changed. Run: $RUN_URL
+
+          This branch is rewritten from main by every passing canary run with newer releases, so this pull request always holds the newest set that passed."
+          open=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body "$body"
+          else
+            gh pr create --base main --head "$branch" --title "build(docker): update the pinned AI CLIs" --body "$body"
+          fi
 
   alert:
     name: Report a failed canary
