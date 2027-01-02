@@ -25,7 +25,7 @@ const FRESH: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(300);
 
 /// One model reviews can run on, as `<provider>/<model>`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Model {
     pub id: String,
     pub label: String,
@@ -33,7 +33,9 @@ pub(crate) struct Model {
     pub default_effort: String,
 }
 
-fn name_ok(value: &str, max: usize) -> bool {
+/// Whether `value` is a plain lowercase name: letters, digits, `.`, `-` and `_`, not starting
+/// with `.` or `-`, at most `max` bytes.
+pub(crate) fn name_ok(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len())
         && value
             .bytes()
@@ -196,6 +198,12 @@ fn refreshed(
         }
         cache.refreshing = true;
     }
+    read_list(shared, now, fetch);
+    lock(cache).answer()
+}
+
+/// Reads the list with `fetch` for the caller that set `refreshing`, and keeps its result.
+fn read_list(shared: &Shared, now: Instant, fetch: impl FnOnce() -> Result<Vec<Model>, String>) {
     // Ends the read even if `fetch` panics, so a later call can read the list and no caller waits
     // forever. The result is stored and the flag cleared under one lock, so no caller sees the
     // read over with the old deadline still in place.
@@ -222,8 +230,33 @@ fn refreshed(
     }
     let mut reading = Reading(shared, None, now);
     reading.1 = Some(fetch());
-    drop(reading);
-    lock(cache).answer()
+}
+
+/// [`models`], asking opencode.ai now even when the list read last is still fresh: the Refresh
+/// models action. Unlike [`models`], it fails when that read does, though the last list stands.
+pub(crate) fn refresh_now() -> Result<(), String> {
+    if cfg!(test) {
+        return Err("OpenCode's model list is not read in tests".into());
+    }
+    read_now(&CACHE, Instant::now(), fetch)
+}
+
+/// Reads `shared`'s list with `fetch`, or waits for the read already running, and returns whether
+/// that read succeeded.
+fn read_now(shared: &Shared, now: Instant, fetch: impl FnOnce() -> Result<Vec<Model>, String>) -> Result<(), String> {
+    let (cache, read) = shared;
+    let mut state = lock(cache);
+    if state.refreshing {
+        while state.refreshing {
+            state = read.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    } else {
+        state.refreshing = true;
+        drop(state);
+        read_list(shared, now, fetch);
+        state = lock(cache);
+    }
+    state.error.clone().map_or(Ok(()), Err)
 }
 
 /// The list already read, without asking opencode.ai.
@@ -319,6 +352,25 @@ mod tests {
         lock(&cache.0).refreshing = true;
         assert_eq!(refreshed(&cache, stale + FRESH, fail), Ok(vec![model()]));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_refresh_reads_a_fresh_list_again_and_reports_its_failure() {
+        let cache: Shared = Default::default();
+        let now = Instant::now();
+        assert_eq!(read_now(&cache, now, || Ok(vec![])), Ok(()));
+        // The list is fresh, and is asked for again anyway; on failure it stands.
+        assert_eq!(read_now(&cache, now, || Err("down".into())), Err("down".into()));
+        assert_eq!(refreshed(&cache, now, || panic!("asked before its retry")), Ok(vec![]));
+        // A refresh during another read waits for it and reports its result.
+        lock(&cache.0).refreshing = true;
+        std::thread::scope(|scope| {
+            let joined = scope.spawn(|| read_now(&cache, now, || panic!("a second request to opencode.ai")));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!joined.is_finished());
+            read_list(&cache, now, || Ok(vec![]));
+            assert_eq!(joined.join().unwrap(), Ok(()));
+        });
     }
 
     #[test]

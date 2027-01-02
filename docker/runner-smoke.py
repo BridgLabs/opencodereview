@@ -11,7 +11,7 @@ import uuid
 
 IMAGE = os.environ.get("OCR_SMOKE_IMAGE", "opencodereview-runner:local")
 ENGINE = os.environ.get("OCR_CONTAINER_ENGINE", "docker")
-MODEL = "claude-opus-5-5"
+MODEL = "opus"
 ENGINE_VERSION = ""
 PREFIX = "ocr-runner-smoke-" + uuid.uuid4().hex[:10]
 containers, networks, volumes = [], [], []
@@ -221,14 +221,15 @@ def main():
         catalog = rpc(clients[0], catalog=True)
         assert catalog[-1]["event"] == "Catalog", catalog
         assert catalog[-1]["models"] == [MODEL], catalog
-        print("PASS private socket and fixed Claude model")
+        print("PASS private socket and default Claude model")
         prepared = rpc(clients[0], preflight=True)
         assert prepared[-1]["event"] == "Ready" and not any(event["event"] == "Started" for event in prepared), prepared
         print("PASS archive installation and exact CLI preflight without inference")
-        rejected = rpc(clients[0], model="unavailable-model")
+        # Exact Claude ids are free-form, so only a name of the wrong shape is refused here.
+        rejected = rpc(clients[0], model="Unavailable-Model")
         assert rejected[-1]["event"] == "Error" and "is not a model" in rejected[-1]["error"], rejected
         assert not any(event["event"] == "Started" for event in rejected), rejected
-        print("PASS unknown models prevent inference")
+        print("PASS malformed model names prevent inference")
         for scenario in ["missing-result", "invalid-result"]:
             failed = rpc(clients[0], scenario)
             assert failed[-1]["event"] == "Finished" and "final response" in failed[-1]["error"], failed

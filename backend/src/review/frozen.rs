@@ -552,6 +552,15 @@ pub(super) fn execute(
                 if account.provider == "claude" {
                     if let Ok(transcript) = fs::read_to_string(paths.transcript) {
                         crate::accounts::usage::observe_claude(account.id, &transcript);
+                        // An alias such as `opus` shows the exact model it ran on.
+                        if let (Some(ran), true) = (
+                            crate::providers::claude::init_model(&transcript),
+                            inputs.db_handle.is_some(),
+                        ) {
+                            let (_, effort) = engine_for(inputs, "claude");
+                            let label = crate::providers::engines::label("claude", &ran, &effort);
+                            let _ = accounts_db(inputs).and_then(|db| db.set_review_run_model(inputs.run_id, &label));
+                        }
                     }
                 }
                 let _ = accounts_db(inputs)?.mark_ai_account_used(account.id);
@@ -654,28 +663,32 @@ pub(crate) fn engine_for(inputs: &ReviewInputs, provider: &str) -> (String, Stri
 
 /// The account a stage runs on: the first ready account by priority, the first account's provider
 /// before the other, skipping the ones this stage already tried. The picker offers the models of
-/// every Cursor account together, so a Cursor account whose list lacks the stage's model is
+/// every ChatGPT or Cursor account together, so an account whose list lacks the stage's model is
 /// skipped too.
 fn next_account(inputs: &ReviewInputs, tried: &[i64]) -> Result<crate::db::AiAccount, String> {
     let db = accounts_db(inputs)?;
     let preferred = inputs.engines.as_ref().and_then(|pinned| pinned.provider.as_deref());
     let mut skipped = tried.to_vec();
-    let mut cursor_model = None;
+    let mut unoffered = None;
     while let Some(account) = db.pick_ai_account_preferring(&skipped, preferred)? {
-        if account.provider != "cursor" {
-            return Ok(account);
-        }
-        let model = cursor_model.get_or_insert_with(|| engine_for(inputs, "cursor").0);
+        let offers: fn(i64, &str) -> bool = match account.provider.as_str() {
+            "cursor" => crate::accounts::cursor_account_offers,
+            "codex" => crate::accounts::codex_models::offers,
+            _ => return Ok(account),
+        };
+        let (model, _) = engine_for(inputs, &account.provider);
         // Without a model of any account (every sign-in expired), the CLI's own error says why.
-        if model.is_empty() || crate::accounts::cursor_account_offers(account.id, model) {
+        if model.is_empty() || offers(account.id, &model) {
             return Ok(account);
         }
         skipped.push(account.id);
+        unoffered = Some((account.provider, model));
     }
     let resets = db.next_ai_account_reset()?;
-    if let (Some(model), None) = (cursor_model, resets) {
+    if let (Some((provider, model)), None) = (unoffered, resets) {
+        let name = if provider == "codex" { "ChatGPT" } else { "Cursor" };
         return Err(format!(
-            "No ready Cursor account offers {model}; pick another model in the top bar"
+            "No ready {name} account offers {model}; pick another model in the top bar"
         ));
     }
     Err(match resets {

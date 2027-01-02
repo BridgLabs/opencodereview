@@ -6,7 +6,10 @@ name: Provider CLI canary
 # sandbox smoke. It needs no account and calls no model (docker/provider-cli-canary.py).
 #
 # The `alert` job opens one issue on the second failed run in a row, because a release download
-# can fail once, and closes it after a run that passes.
+# can fail once, and closes it after a run that passes. When a run passes with releases newer than
+# the pins, the `bump` job pins exactly those releases on one reused branch and opens, or updates,
+# its pull request, so bump pull requests never pile up. A bump that fails twice in a row gets an
+# issue of its own, so it never counts as a failed canary.
 on:
   schedule:
     - cron: "17 */6 * * *"
@@ -26,6 +29,8 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+    outputs:
+      versions: ${{ steps.resolve.outputs.versions }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,9 +38,16 @@ jobs:
           persist-credentials: false
 
       - name: Resolve the newest releases
+        id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B docker/provider-cli-canary.py resolve > "$RUNNER_TEMP/cli-versions.env"
+        run: |
+          python3 -B docker/provider-cli-canary.py resolve > "$RUNNER_TEMP/cli-versions.env"
+          {
+            echo "versions<<CLI_VERSIONS"
+            cat "$RUNNER_TEMP/cli-versions.env"
+            echo "CLI_VERSIONS"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build the images with the newest CLIs
         run: |
@@ -51,9 +63,63 @@ jobs:
       - name: Runner sandbox smoke
         run: python3 -u docker/runner-smoke.py
 
-  alert:
-    name: Report a failed canary
+  bump:
+    name: Propose the newest pins
     needs: canary
+    if: needs.canary.result == 'success' && github.repository == 'BridgLabs/opencodereview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Pull requests opened with the workflow token start no workflows; a PROVIDER_PINS_TOKEN secret
+    # (a fine-grained token with contents and pull-requests write) makes CI run on them.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ secrets.PROVIDER_PINS_TOKEN || github.token }}
+
+      - name: Pin the releases the canary passed
+        env:
+          VERSIONS: ${{ needs.canary.outputs.versions }}
+        run: |
+          printf '%s\n' "$VERSIONS" > "$RUNNER_TEMP/cli-versions.env"
+          python3 -B docker/provider-cli-canary.py pin "$RUNNER_TEMP/cli-versions.env" > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.PROVIDER_PINS_TOKEN || github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch=automation/provider-cli-pins
+          if git diff --quiet -- docker/Dockerfile; then
+            echo "Every pin is already the newest release."
+            exit 0
+          fi
+          changed=$(paste -sd ';' "$RUNNER_TEMP/changed.txt" | sed 's/;/, /g; s/ -> / → /g')
+          printf '### Changed\n\n- Update the AI CLIs in the image: %s.\n' "$changed" > "changelog.d/${branch//\//-}.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git add docker/Dockerfile changelog.d
+          git commit -m "build(docker): update the pinned AI CLIs" -m "$changed"
+          git push --force origin "$branch"
+          body="The provider CLI canary passed with these releases: $changed. Run: $RUN_URL
+
+          This branch is rewritten from main by every passing canary run with newer releases, so this pull request always holds the newest set that passed."
+          open=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --body "$body"
+          else
+            gh pr create --base main --head "$branch" --title "build(docker): update the pinned AI CLIs" --body "$body"
+          fi
+
+  alert:
+    name: Report a failed canary or bump
+    needs: [canary, bump]
     if: always() && github.repository == 'BridgLabs/opencodereview'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -61,31 +127,40 @@ jobs:
       actions: read
       issues: write
     steps:
-      - name: Open or close the alert issue
+      - name: Open or close the alert issues
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.canary.result }}
+          CANARY: ${{ needs.canary.result }}
+          BUMP: ${{ needs.bump.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Provider CLI canary fails"
-          open=$(gh issue list --state open --author 'app/github-actions' --search "\"$title\" in:title" \
-            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
-          if [ "$RESULT" = success ]; then
-            if [ -n "$open" ]; then
-              gh issue close "$open" --comment "The canary passes again: $RUN_URL"
+          # The same job's result in the run before this one, whatever the rest of that run did.
+          before=$(gh run list --workflow provider-cli-canary.yml --status completed --limit 5 \
+            --json databaseId --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID)][0].databaseId // empty")
+          report() {
+            local job=$1 result=$2 title=$3 body=$4 open previous=""
+            open=$(gh issue list --state open --author 'app/github-actions' --search "\"$title\" in:title" \
+              --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+            if [ "$result" = success ]; then
+              if [ -n "$open" ]; then
+                gh issue close "$open" --comment "It passes again: $RUN_URL"
+              fi
+              return
             fi
-            exit 0
-          fi
-          [ "$RESULT" = failure ] || exit 0
-          [ -z "$open" ] || exit 0
-          previous=$(gh run list --workflow provider-cli-canary.yml --status completed --limit 5 \
-            --json databaseId,conclusion --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID)][0].conclusion // empty")
-          if [ "$previous" != failure ]; then
-            echo "First failure in a row; the issue opens if the next run fails too."
-            exit 0
-          fi
-          gh issue create --title "$title" --body "The newest provider CLIs failed the canary twice in a row. Latest run: $RUN_URL
-
-          Find the step that failed. When a new release breaks reviews, keep its current pin in docker/Dockerfile until the provider code handles it."
+            if [ "$result" != failure ] || [ -n "$open" ]; then return; fi
+            if [ -n "$before" ]; then
+              previous=$(gh api "repos/$GH_REPO/actions/runs/$before/jobs" \
+                --jq "[.jobs[] | select(.name == \"$job\")][0].conclusion // empty")
+            fi
+            if [ "$previous" != failure ]; then
+              echo "$title: first failure in a row; the issue opens if the next run fails too."
+              return
+            fi
+            gh issue create --title "$title" --body "$body Latest run: $RUN_URL"
+          }
+          report "Newest provider CLIs" "$CANARY" "Provider CLI canary fails" \
+            "The newest provider CLIs failed the canary twice in a row. Find the step that failed. When a new release breaks reviews, keep its current pin in docker/Dockerfile until the provider code handles it."
+          report "Propose the newest pins" "$BUMP" "Provider CLI pin bump fails" \
+            "The canary passed, but the pull request with the newest pins could not be opened or updated, twice in a row. Check that Actions may create pull requests and that PROVIDER_PINS_TOKEN, if set, is valid."

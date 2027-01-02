@@ -145,12 +145,8 @@ impl Database {
         self.review_accounts("opencode")
     }
 
-    /// The Cursor accounts reviews can run on: enabled and not signed out.
-    pub(crate) fn cursor_review_accounts(&self) -> Result<Vec<i64>, String> {
-        self.review_accounts("cursor")
-    }
-
-    fn review_accounts(&self, provider: &str) -> Result<Vec<i64>, String> {
+    /// The `provider` accounts reviews can run on: enabled and not signed out.
+    pub(crate) fn review_accounts(&self, provider: &str) -> Result<Vec<i64>, String> {
         Ok(self
             .list_ai_accounts()?
             .into_iter()

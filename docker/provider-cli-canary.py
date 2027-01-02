@@ -1,9 +1,11 @@
 """Checks the newest release of each AI CLI before it is pinned in docker/Dockerfile.
 
   resolve          Print the Docker build arguments for the newest Claude Code, Codex, OpenCode and
-                   Cursor releases (linux/amd64) and write a version table to the step summary.
-                   Needs GH_TOKEN to list the GitHub releases.
+                   Cursor releases (versions and linux/amd64 and linux/arm64 checksums) and write a
+                   version table to the step summary. Needs GH_TOKEN to list the GitHub releases.
   flags IMAGE      Check that each CLI in IMAGE still accepts every flag its provider passes.
+  pin FILE         Write the build arguments in FILE (resolve's output) into docker/Dockerfile's
+                   pins, and print the CLIs whose version changed.
 
 No step reads credentials or calls a model.
 """
@@ -91,10 +93,13 @@ def latest_cursor():
     if not match:
         sys.exit("Cursor's install script names no release")
     version = match.group(1)
-    checksum = fetch(f"https://downloads.cursor.com/lab/{version}/linux/x64/agent-cli-package.tar.gz.sha256").split()[0]
-    if not re.fullmatch(r"[0-9a-f]{64}", checksum):
-        sys.exit(f"Cursor {version} has no linux-x64 checksum")
-    return version, checksum
+    checksums = []
+    for platform in ["x64", "arm64"]:
+        checksum = fetch(f"https://downloads.cursor.com/lab/{version}/linux/{platform}/agent-cli-package.tar.gz.sha256").split()[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            sys.exit(f"Cursor {version} has no linux-{platform} checksum")
+        checksums.append(checksum)
+    return version, *checksums
 
 
 def pinned():
@@ -106,18 +111,26 @@ def resolve():
     claude = fetch(f"{CLAUDE_RELEASES}/latest").strip()
     codex = latest_github("openai/codex", "rust-v")
     opencode = latest_github("anomalyco/opencode", "v")
-    cursor, cursor_checksum = latest_cursor()
+    cursor, cursor_amd64, cursor_arm64 = latest_cursor()
     manifest = json.loads(fetch(f"{CLAUDE_RELEASES}/{claude}/manifest.json"))
+    codex_release = f"https://github.com/openai/codex/releases/download/rust-v{codex}"
+    opencode_release = f"https://github.com/anomalyco/opencode/releases/download/v{opencode}"
+    # The build uses the amd64 arguments; the arm64 ones keep every pin of a bump consistent.
     args = {
         "CLAUDE_CLI_VERSION": claude,
         "CLAUDE_CLI_SHA256_AMD64": manifest["platforms"]["linux-x64"]["checksum"],
+        "CLAUDE_CLI_SHA256_ARM64": manifest["platforms"]["linux-arm64"]["checksum"],
         "CODEX_CLI_VERSION": codex,
-        "CODEX_CLI_SHA256_AMD64": sha256(f"https://github.com/openai/codex/releases/download/rust-v{codex}/codex-x86_64-unknown-linux-musl.tar.gz"),
-        "CODEX_CODE_MODE_HOST_SHA256_AMD64": sha256(f"https://github.com/openai/codex/releases/download/rust-v{codex}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"),
+        "CODEX_CLI_SHA256_AMD64": sha256(f"{codex_release}/codex-x86_64-unknown-linux-musl.tar.gz"),
+        "CODEX_CLI_SHA256_ARM64": sha256(f"{codex_release}/codex-aarch64-unknown-linux-musl.tar.gz"),
+        "CODEX_CODE_MODE_HOST_SHA256_AMD64": sha256(f"{codex_release}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz"),
+        "CODEX_CODE_MODE_HOST_SHA256_ARM64": sha256(f"{codex_release}/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz"),
         "OPENCODE_CLI_VERSION": opencode,
-        "OPENCODE_CLI_SHA256_AMD64": sha256(f"https://github.com/anomalyco/opencode/releases/download/v{opencode}/opencode-linux-x64.tar.gz"),
+        "OPENCODE_CLI_SHA256_AMD64": sha256(f"{opencode_release}/opencode-linux-x64.tar.gz"),
+        "OPENCODE_CLI_SHA256_ARM64": sha256(f"{opencode_release}/opencode-linux-arm64.tar.gz"),
         "CURSOR_CLI_VERSION": cursor,
-        "CURSOR_CLI_SHA256_AMD64": cursor_checksum,
+        "CURSOR_CLI_SHA256_AMD64": cursor_amd64,
+        "CURSOR_CLI_SHA256_ARM64": cursor_arm64,
     }
     current = pinned()
     rows = ["| CLI | Pinned | Newest |", "| --- | --- | --- |"]
@@ -132,6 +145,28 @@ def resolve():
     print("\n".join(rows), file=sys.stderr)
     for key, value in args.items():
         print(f"{key}={value}")
+
+
+def pin(path):
+    # Only the pins resolve prints, each an existing `ARG NAME=value` line, so a changed
+    # Dockerfile fails loudly instead of gaining a pin the build never reads.
+    args = {}
+    for line in pathlib.Path(path).read_text().splitlines():
+        name, _, value = line.partition("=")
+        if not re.fullmatch(r"[A-Z0-9_]+_(CLI_VERSION|SHA256_(AMD64|ARM64))", name) or not re.fullmatch(r"[0-9A-Za-z.\-]+", value):
+            sys.exit(f"Not a CLI pin: {line!r}")
+        args[name] = value
+    dockerfile = ROOT / "docker/Dockerfile"
+    text = dockerfile.read_text()
+    before = pinned()
+    for name, value in args.items():
+        text, count = re.subn(rf"^ARG {name}=\S+$", f"ARG {name}={value}", text, flags=re.M)
+        if count != 1:
+            sys.exit(f"docker/Dockerfile has no single ARG {name}")
+    dockerfile.write_text(text)
+    for key, version in pinned().items():
+        if before.get(key) != version:
+            print(f"{key.removesuffix('_CLI_VERSION').title()} {before.get(key)} -> {version}")
 
 
 def provider_flags(name):
@@ -173,7 +208,7 @@ if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "resolve":
         resolve()
-    elif command == "flags" and len(sys.argv) == 3:
+    elif command in ("flags", "pin") and len(sys.argv) == 3:
         globals()[command](sys.argv[2])
     else:
         sys.exit(__doc__)

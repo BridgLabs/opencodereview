@@ -13,7 +13,7 @@ fn a_starting_review_pins_no_opencode_engine_before_its_list_was_read() {
     assert_eq!(pinned.engine("opencode"), None);
     assert_eq!(
         pinned.engine("claude"),
-        Some(("claude-opus-5-5".to_string(), "medium".to_string()))
+        Some(("opus".to_string(), "medium".to_string()))
     );
     // A stored choice is pinned by its shape, without the list.
     db.save_setting_value(
@@ -56,6 +56,6 @@ fn cursor_accounts_are_stored_and_offered_to_reviews() {
     assert_eq!(db.engine_plans("cursor").unwrap(), None);
     let cursor = db.create_ai_account("cursor", "Cursor").unwrap();
     assert_eq!(cursor.provider, "cursor");
-    assert_eq!(db.cursor_review_accounts().unwrap(), vec![cursor.id]);
+    assert_eq!(db.review_accounts("cursor").unwrap(), vec![cursor.id]);
     assert_eq!(db.engine_plans("cursor").unwrap(), Some(vec![cursor.id.to_string()]));
 }

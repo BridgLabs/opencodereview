@@ -56,6 +56,9 @@ export const setupApiAccess = {
   reviewEngines: () => http<ReviewEngine[]>("/review-engines"),
   saveReviewEngine: (engine: { provider: string; model: string; effort: string }) =>
     http<ReviewEngine[]>("/review-engines", { method: "POST", body: JSON.stringify(engine) }),
+  /** Reads every provider's model list again; `failed` names the providers whose list could not be read. */
+  refreshReviewModels: () =>
+    http<{ engines: ReviewEngine[]; failed: string[] }>("/review-engines/refresh", { method: "POST", body: "{}" }),
   claudeAuthStatus: () => http<{ loggedIn: boolean; message: string; version?: string | null }>("/auth/claude/status"),
   claudeAuthStart: async (accountId?: number) => {
     await http<{ running: boolean }>("/auth/claude/cancel", { method: "POST", body: JSON.stringify({}) }).catch(

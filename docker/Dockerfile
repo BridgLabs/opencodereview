@@ -26,9 +26,9 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends gh \
   && rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
-ARG CLAUDE_CLI_VERSION=2.1.292
-ARG CLAUDE_CLI_SHA256_AMD64=a967e7b1d8b4e47ee421d5433027880347952b0c0857abf880e2c942a4ec93b3
-ARG CLAUDE_CLI_SHA256_ARM64=24caa9e6ff13bf227049a2626f1c816fc895023050f0ec3b12dbf14d897367e0
+ARG CLAUDE_CLI_VERSION=2.1.358
+ARG CLAUDE_CLI_SHA256_AMD64=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+ARG CLAUDE_CLI_SHA256_ARM64=8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401
 RUN case "$TARGETARCH" in \
       amd64) platform=linux-x64; checksum="$CLAUDE_CLI_SHA256_AMD64" ;; \
       arm64) platform=linux-arm64; checksum="$CLAUDE_CLI_SHA256_ARM64" ;; \
@@ -41,12 +41,12 @@ RUN case "$TARGETARCH" in \
   && ln -s /opt/claude/bin/claude /usr/local/bin/claude \
   && test "$(DISABLE_AUTOUPDATER=1 /opt/claude/bin/claude --version | cut -d ' ' -f1)" = "$CLAUDE_CLI_VERSION"
 LABEL ai.claude.cli.version="${CLAUDE_CLI_VERSION}"
-ARG CODEX_CLI_VERSION=0.163.0
-ARG CODEX_CLI_SHA256_AMD64=beb339e8ecd9ba057a6bb2dc81ad8ca474812edfbf0fc5056ca818797648dde4
-ARG CODEX_CLI_SHA256_ARM64=a7261e65f4a96d8f4ca65a069c6cf2dc2c33defc341e48078acefda9461fffe4
+ARG CODEX_CLI_VERSION=0.180.0
+ARG CODEX_CLI_SHA256_AMD64=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+ARG CODEX_CLI_SHA256_ARM64=4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c
 # Codex runs its shell tool through this host for current models; without it every command fails.
-ARG CODEX_CODE_MODE_HOST_SHA256_AMD64=314263128ba6592e7e807c265deeaf928a692b72dcbfeb5e0b20c9423b703529
-ARG CODEX_CODE_MODE_HOST_SHA256_ARM64=284356aefb197f00b76b912efdfdbae8ccf3ea1f89b976dde064b7ccb43214ef
+ARG CODEX_CODE_MODE_HOST_SHA256_AMD64=2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98
+ARG CODEX_CODE_MODE_HOST_SHA256_ARM64=e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b92590e8
 RUN case "$TARGETARCH" in \
       amd64) target=x86_64-unknown-linux-musl; checksum="$CODEX_CLI_SHA256_AMD64"; host_checksum="$CODEX_CODE_MODE_HOST_SHA256_AMD64" ;; \
       arm64) target=aarch64-unknown-linux-musl; checksum="$CODEX_CLI_SHA256_ARM64"; host_checksum="$CODEX_CODE_MODE_HOST_SHA256_ARM64" ;; \

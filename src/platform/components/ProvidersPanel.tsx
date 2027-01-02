@@ -12,6 +12,7 @@ import {
   ProviderGlyph,
   providerName,
 } from "./AccountsPanel";
+import { ProviderModel } from "./ProviderModel";
 
 type Provider = AiAccount["provider"];
 const PROVIDERS: Provider[] = ["claude", "codex", "opencode", "cursor"];
@@ -171,14 +172,8 @@ function ProviderDetail({
   first: boolean;
   onBack: () => void;
 }) {
-  const queryClient = useQueryClient();
   const moveFirst = useMoveFirst();
-  const save = useMutation({
-    mutationFn: (choice: { model: string; effort: string }) => setupApi.saveReviewEngine({ provider, ...choice }),
-    onSuccess: (data) => queryClient.setQueryData(ENGINES_QUERY_KEY, data),
-  });
   const connected = accounts.some((account) => account.provider === provider);
-  const model = engine?.models.find((item) => item.id === engine.model);
   return (
     <section className="settings-group flex flex-col gap-5">
       <nav className="flex items-center gap-1.5 px-1 text-small" aria-label="Breadcrumb">
@@ -211,67 +206,7 @@ function ProviderDetail({
         )}
       </header>
       <AccountsPanel provider={provider} />
-      {engine && (
-        <div className="flex flex-col gap-2">
-          <h3 className="px-1 text-small font-semibold text-fg">Model</h3>
-          <div className={cx(groupClass, "divide-y divide-line")}>
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div>
-                <div className="text-small font-medium text-fg">Model</div>
-                <div className="text-caption text-fg-subtle">The model reviews run on with this provider.</div>
-              </div>
-              {engine.models.length > 1 && (
-                <select
-                  aria-label={`${providerName[provider]} model`}
-                  className="h-9 rounded-lg border border-line bg-surface-muted px-3 text-small text-fg outline-none focus:border-line-strong"
-                  value={engine.model}
-                  disabled={save.isPending}
-                  onChange={(event) => {
-                    const next = engine.models.find((item) => item.id === event.target.value);
-                    save.mutate({
-                      model: event.target.value,
-                      effort: next?.efforts.includes(engine.effort) ? engine.effort : (next?.defaultEffort ?? ""),
-                    });
-                  }}
-                >
-                  {engine.models.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            {model && model.efforts.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                <div>
-                  <div className="text-small font-medium text-fg">Effort</div>
-                  <div className="text-caption text-fg-subtle">
-                    More effort finds subtler issues and uses more of your plan.
-                  </div>
-                </div>
-                <fieldset className="flex flex-wrap gap-1" aria-label="Effort">
-                  {model.efforts.map((effort) => (
-                    <button
-                      key={effort}
-                      type="button"
-                      aria-pressed={effort === engine.effort}
-                      disabled={save.isPending}
-                      className={cx(
-                        "h-8 cursor-pointer rounded-md px-3 text-caption font-medium capitalize transition-colors",
-                        effort === engine.effort ? "bg-fg text-canvas" : "bg-surface-muted text-fg-muted hover:text-fg",
-                      )}
-                      onClick={() => save.mutate({ model: engine.model, effort })}
-                    >
-                      {effort}
-                    </button>
-                  ))}
-                </fieldset>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {engine && <ProviderModel provider={provider} engine={engine} />}
     </section>
   );
 }

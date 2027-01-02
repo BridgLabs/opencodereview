@@ -3,13 +3,25 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
-/// The default model and reasoning effort; Settings can pick others from `engines`.
-pub const MODEL: &str = "claude-opus-5-5";
+/// The default model, the newest Opus, and reasoning effort; Settings can pick others from `engines`.
+pub const MODEL: &str = "opus";
 pub const EFFORT: &str = "medium";
 
 /// Built-in tools every isolated stage may call; the PreToolUse guard narrows each call further.
 pub(crate) const RUNNER_TOOLS: &str = "Read,Grep,Glob,Bash,Write";
 pub(crate) const MAX_TOKEN_BYTES: usize = 4096;
+
+/// The model an execution ran on, as the `init` event of its stream-json transcript names it:
+/// the exact model a family alias such as `opus` resolved to.
+pub(crate) fn init_model(transcript: &str) -> Option<String> {
+    transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find(|event| event["type"] == "system" && event["subtype"] == "init")?["model"]
+        .as_str()
+        .filter(|model| crate::providers::engines::claude_model_ok(model))
+        .map(str::to_string)
+}
 
 /// Arguments for one non-interactive execution whose prompt arrives on stdin and whose
 /// stream-json events are written to stdout.
@@ -281,10 +293,22 @@ mod tests {
     fn print_args_pass_the_model_and_never_enable_session_state() {
         let args = print_args(Path::new("/scratch/settings.json"), RUNNER_TOOLS, MODEL, EFFORT);
         let args = args.iter().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>();
-        assert!(args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5"]));
+        assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]));
         assert!(args.windows(2).any(|pair| pair == ["--effort", "medium"]));
         assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "dontAsk"]));
         assert!(args.contains(&"--no-session-persistence") && args.contains(&"--strict-mcp-config"));
+    }
+
+    #[test]
+    fn the_model_that_ran_is_read_from_the_init_event() {
+        let transcript =
+            "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-6\"}\n{\"type\":\"result\"}\n";
+        assert_eq!(init_model(transcript).as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(
+            init_model("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"bad model\"}"),
+            None
+        );
+        assert_eq!(init_model("{\"type\":\"result\",\"model\":\"claude-opus-5-6\"}"), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Credentials of the AI accounts listed in `ai_accounts`. Each account owns one directory,
 //! `$OCR_DATA_DIR/accounts/<id>/`, holding its provider's credential file:
 //! `claude/oauth-token`, `codex/auth.json`, `opencode/auth.json` or `cursor/auth.json`.
+pub(crate) mod codex_models;
 pub(crate) mod sandbox_sync;
 pub(crate) mod usage;
 
@@ -69,7 +70,7 @@ pub(crate) fn store_cursor_models(id: i64, models: &[crate::providers::cursor::L
 
 /// The models the Cursor accounts `ids` offer together, each account's default first, without
 /// repeats; empty when none of them has a usable sign-in and a recorded list. The caller passes
-/// the accounts reviews can run on (`Database::cursor_review_accounts`).
+/// the accounts reviews can run on (`Database::review_accounts`).
 pub(crate) fn cursor_models(ids: &[i64]) -> Vec<crate::providers::cursor::ListedModel> {
     cursor_models_under(&root(), ids, crate::db::now_millis())
 }

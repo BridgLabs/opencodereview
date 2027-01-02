@@ -1,49 +1,69 @@
 //! The model and reasoning effort each provider reviews with. Settings keep one choice per
 //! provider, so a review that moves to another provider's account uses that provider's choice.
 
-pub(crate) struct EngineModel {
-    pub id: &'static str,
-    pub label: &'static str,
-    /// Reasoning efforts the CLI accepts for this model; empty when the provider has none.
-    pub efforts: &'static [&'static str],
-    pub default_effort: &'static str,
+const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Claude's family aliases, the first the default. `claude --model opus` runs the newest Opus, so
+/// a new Claude model needs no release; Settings also takes an exact model id (`claude_model_ok`).
+const CLAUDE: &[(&str, &str)] = &[
+    ("opus", "Opus (latest)"),
+    ("sonnet", "Sonnet (latest)"),
+    ("haiku", "Haiku (latest)"),
+];
+
+fn claude_model(id: &str, label: String) -> Model {
+    Model {
+        id: id.to_string(),
+        label,
+        efforts: CLAUDE_EFFORTS.iter().map(|effort| effort.to_string()).collect(),
+        default_effort: "medium".into(),
+    }
 }
 
-const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
-const CODEX_EFFORTS_MAX: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const CODEX_EFFORTS_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
+fn claude_models() -> Vec<Model> {
+    CLAUDE
+        .iter()
+        .map(|(id, label)| claude_model(id, label.to_string()))
+        .collect()
+}
 
-/// The first entry of each list is the provider's default.
-const CLAUDE: &[EngineModel] = &[
-    model("claude-opus-5-5", "Opus 5.5", CLAUDE_EFFORTS, "medium"),
-    model("claude-sonnet-5-5", "Sonnet 5.5", CLAUDE_EFFORTS, "medium"),
-    model("claude-haiku-5-5", "Haiku 5.5", CLAUDE_EFFORTS, "medium"),
-];
-/// Codex's `debug models` catalogue for ChatGPT plans; `default` leaves the choice to Codex.
-const CODEX: &[EngineModel] = &[
-    model("default", "Codex default", CODEX_EFFORTS_XHIGH, "medium"),
-    model("gpt-6-astra", "GPT-6 Astra", CODEX_EFFORTS, "low"),
-    model("gpt-6.1-sol", "GPT-6.1 Sol", CODEX_EFFORTS, "low"),
-    model("gpt-6-sol", "GPT-6 Sol", CODEX_EFFORTS, "medium"),
-    model("gpt-6-luna", "GPT-6 Luna", CODEX_EFFORTS_MAX, "medium"),
-    model("gpt-5.6-sol", "GPT-5.6 Sol", CODEX_EFFORTS, "low"),
-    model("gpt-5.6-terra", "GPT-5.6 Terra", CODEX_EFFORTS, "medium"),
-    model("gpt-5.6-luna", "GPT-5.6 Luna", CODEX_EFFORTS_MAX, "medium"),
-    model("gpt-5.5", "GPT-5.5", CODEX_EFFORTS_XHIGH, "medium"),
-];
-const fn model(
-    id: &'static str,
-    label: &'static str,
-    efforts: &'static [&'static str],
-    default_effort: &'static str,
-) -> EngineModel {
-    EngineModel {
-        id,
-        label,
-        efforts,
-        default_effort,
+/// Whether `model` can be passed to `claude --model` as an exact model id: a plain lowercase name
+/// (`claude-opus-5-6`), never a path, an option or anything with spaces.
+pub(crate) fn claude_model_ok(model: &str) -> bool {
+    crate::providers::opencode_catalogue::name_ok(model, 100) && model.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
+/// "Opus 5.6" for `claude-opus-5-6` (or a dated `claude-opus-4-1-20250805`), the alias's label
+/// for an alias, and the id itself for any other name.
+pub(crate) fn claude_label(model: &str) -> String {
+    if let Some((_, label)) = CLAUDE.iter().find(|(id, _)| *id == model) {
+        return label.to_string();
     }
+    let mut parts = model.split('-');
+    let family = match (parts.next(), parts.next()) {
+        (Some("claude"), Some(family)) if !family.is_empty() && family.bytes().all(|b| b.is_ascii_lowercase()) => {
+            family
+        }
+        _ => return model.to_string(),
+    };
+    let rest = parts.collect::<Vec<_>>();
+    let version = rest
+        .iter()
+        .take_while(|part| (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+        .copied()
+        .collect::<Vec<_>>();
+    let dated = rest[version.len()..]
+        .iter()
+        .all(|part| part.len() == 8 && part.bytes().all(|b| b.is_ascii_digit()));
+    if version.is_empty() || rest.len() > version.len() + 1 || !dated {
+        return model.to_string();
+    }
+    format!(
+        "{}{} {}",
+        family[..1].to_ascii_uppercase(),
+        &family[1..],
+        version.join(".")
+    )
 }
 
 pub(crate) const PROVIDERS: &[(&str, &str)] = &[
@@ -53,48 +73,62 @@ pub(crate) const PROVIDERS: &[(&str, &str)] = &[
     ("cursor", "Cursor"),
 ];
 
-/// A model `provider` reviews with, from the lists above or, for OpenCode, from opencode.ai.
+/// A model `provider` reviews with: Claude's aliases above, Codex's catalogue, OpenCode's lists
+/// on opencode.ai or a Cursor account's list.
 pub(crate) type Model = crate::providers::opencode_catalogue::Model;
 
-fn listed(models: &[EngineModel]) -> Vec<Model> {
-    models
-        .iter()
-        .map(|model| Model {
-            id: model.id.to_string(),
-            label: model.label.to_string(),
-            efforts: model.efforts.iter().map(|effort| effort.to_string()).collect(),
-            default_effort: model.default_effort.to_string(),
-        })
-        .collect()
-}
-
 /// What a provider's model list depends on, or None without an account it applies to: for
-/// OpenCode, the plans of the accounts reviews can run on (`Database::opencode_plans`); for
-/// Cursor, the ids of those accounts (`Database::cursor_review_accounts`), whose subscriptions
-/// list the models. The other providers' lists depend on nothing.
+/// OpenCode, the plans of the accounts reviews can run on (`Database::opencode_plans`); for Codex
+/// and Cursor, the ids of those accounts (`Database::engine_plans`), whose plans list the models.
+/// Claude's list depends on nothing.
 pub(crate) type Plans = Option<Vec<String>>;
 
 /// `provider`'s models, the default first. OpenCode's come from opencode.ai and are empty while
 /// its list can't be read.
 pub(crate) fn models(provider: &str, plans: &Plans) -> Vec<Model> {
     match provider {
-        "claude" => listed(CLAUDE),
-        "codex" => listed(CODEX),
+        "claude" => claude_models(),
+        "codex" => codex_models(plans),
         "opencode" => opencode_models(plans, true),
         "cursor" => cursor_models(plans),
         _ => vec![],
     }
 }
 
-/// The models the Cursor accounts in `accounts` offer, as `cursor-agent models` listed them when
-/// each signed in. Cursor models take no separate effort: variants are models of their own.
-fn cursor_models(accounts: &Plans) -> Vec<Model> {
-    let ids = accounts
+fn account_ids(accounts: &Plans) -> Vec<i64> {
+    accounts
         .iter()
         .flatten()
         .filter_map(|id| id.parse::<i64>().ok())
-        .collect::<Vec<_>>();
-    crate::accounts::cursor_models(&ids)
+        .collect()
+}
+
+/// "Codex default", then the models the ChatGPT accounts in `accounts` offer, as `codex debug
+/// models` listed them with each sign-in; before any account has a list, the catalogue bundled
+/// with the CLI.
+fn codex_models(accounts: &Plans) -> Vec<Model> {
+    let listed = crate::accounts::codex_models::models(&account_ids(accounts));
+    let listed = if listed.is_empty() {
+        crate::providers::codex_catalogue::bundled()
+    } else {
+        listed
+    };
+    crate::providers::codex_catalogue::with_default(listed)
+}
+
+/// `models` with the current choice `model` added when it is not among them: an exact Claude
+/// model id typed in Settings, so the picker can show it selected.
+pub(crate) fn with_choice(provider: &str, mut models: Vec<Model>, model: &str) -> Vec<Model> {
+    if provider == "claude" && claude_model_ok(model) && !models.iter().any(|entry| entry.id == model) {
+        models.push(claude_model(model, claude_label(model)));
+    }
+    models
+}
+
+/// The models the Cursor accounts in `accounts` offer, as `cursor-agent models` listed them when
+/// each signed in. Cursor models take no separate effort: variants are models of their own.
+fn cursor_models(accounts: &Plans) -> Vec<Model> {
+    crate::accounts::cursor_models(&account_ids(accounts))
         .into_iter()
         .map(|model| Model {
             id: model.id,
@@ -187,6 +221,7 @@ pub(crate) fn resolve(provider: &str, model: &str, effort: &str, plans: &Plans) 
     let entry = models(provider, plans)
         .into_iter()
         .find(|entry| entry.id == model)
+        .or_else(|| (provider == "claude" && claude_model_ok(model)).then(|| claude_model(model, claude_label(model))))
         .ok_or_else(|| format!("{model} is not a model OpenCodeReview runs on {provider}"))?;
     check(&entry, effort)
 }
@@ -211,13 +246,21 @@ fn checked_shape(model: &str, effort: &str) -> Result<(String, String), String> 
     }
 }
 
-/// [`resolve`] for runners, which can't reach opencode.ai: OpenCode choices, which the server
-/// already checked against the list, are checked for their shape only.
+/// [`resolve`] for runners, which can't reach opencode.ai or read an account's model list: OpenCode,
+/// Codex and Cursor choices, which the server already checked against the lists, are checked for
+/// their shape only.
 pub(crate) fn resolve_offline(provider: &str, model: &str, effort: &str) -> Result<(String, String), String> {
     if provider == "opencode" {
         checked_shape(model, effort)
     } else if provider == "cursor" {
         cursor_shape(model, effort)
+    } else if provider == "codex" {
+        // The account's catalogue stays on the server, which checked the choice against it.
+        if crate::providers::codex_catalogue::shape_ok(model, effort) {
+            Ok((model.to_string(), effort.to_string()))
+        } else {
+            Err(format!("{model} is not a Codex model"))
+        }
     } else {
         resolve(provider, model, effort, &None)
     }
@@ -250,19 +293,19 @@ fn offered(listed: Vec<Model>, plans: &Plans, model: &str, effort: &str) -> Resu
     check(&entry, effort)
 }
 
-/// "Claude · Opus 5.5 · medium", as reviews show the engine they ran on.
+/// "Claude · Opus 5.6 · medium", as reviews show the engine they ran on.
 pub(crate) fn label(provider: &str, model: &str, effort: &str) -> String {
     let name = PROVIDERS
         .iter()
         .find(|(id, _)| *id == provider)
         .map_or(provider, |(_, name)| *name);
-    let known = if provider == "opencode" {
-        crate::providers::opencode_catalogue::cached()
-    } else if provider == "cursor" {
-        let accounts = crate::accounts::stored_ids().iter().map(i64::to_string).collect();
-        models(provider, &Some(accounts))
-    } else {
-        models(provider, &None)
+    let known = match provider {
+        "opencode" => crate::providers::opencode_catalogue::cached(),
+        "claude" => vec![claude_model(model, claude_label(model))],
+        _ => {
+            let accounts = crate::accounts::stored_ids().iter().map(i64::to_string).collect();
+            models(provider, &Some(accounts))
+        }
     };
     let model = known
         .iter()
@@ -295,11 +338,21 @@ mod tests {
     #[test]
     fn resolve_rejects_unknown_models_and_efforts() {
         assert_eq!(
-            resolve("claude", "claude-sonnet-5-5", "", &None).unwrap(),
-            ("claude-sonnet-5-5".to_string(), "medium".to_string())
+            resolve("claude", "sonnet", "", &None).unwrap(),
+            ("sonnet".to_string(), "medium".to_string())
         );
-        assert!(resolve("claude", "gpt-5.5", "medium", &None).is_err());
-        assert!(resolve("codex", "gpt-5.5", "ultra", &None).is_err());
+        assert!(resolve("claude", "opus", "ultra", &None).is_err());
+        // Tests never run the Codex CLI: without a catalogue only Codex default is offered.
+        assert!(resolve("codex", "gpt-5.5", "medium", &None).is_err());
+        assert!(resolve("codex", "default", "ultra", &None).is_err());
+        assert_eq!(
+            resolve("codex", "default", "", &None).unwrap(),
+            ("default".to_string(), "medium".to_string())
+        );
+        // Runners check a Codex choice for its shape: the account's catalogue stays on the server.
+        assert!(resolve_offline("codex", "gpt-6.3-astra", "ultra").is_ok());
+        assert!(resolve_offline("codex", "gpt-6.3-astra", "persistent").is_err());
+        assert!(resolve_offline("codex", "../x", "low").is_err());
         // Tests never read opencode.ai, so OpenCode choices are checked for their shape.
         // With or without an OpenCode account.
         for plans in [None, Some(vec!["go".to_string()])] {
@@ -350,8 +403,46 @@ mod tests {
     }
 
     #[test]
+    fn claude_runs_its_aliases_and_any_exact_model_id() {
+        assert_eq!(
+            default_engine("claude", &None),
+            ("opus".to_string(), "medium".to_string())
+        );
+        // Choices saved when the list named exact models keep working, as exact models.
+        for model in ["claude-opus-5-5", "claude-haiku-5-5", "claude-opus-5-6"] {
+            assert_eq!(
+                resolve("claude", model, "high", &None).unwrap(),
+                (model.to_string(), "high".to_string())
+            );
+            assert_eq!(resolve_offline("claude", model, "").unwrap().1, "medium");
+        }
+        for model in ["bad model", "../x", "-p", "--model", ".hidden", "Opus", "a/b", ""] {
+            assert!(resolve("claude", model, "", &None).is_err(), "{model}");
+        }
+        // The picker lists an exact id beside the aliases once it is the choice.
+        let listed = with_choice("claude", models("claude", &None), "claude-opus-5-6");
+        assert_eq!(listed.len(), 4);
+        assert_eq!(listed[3].label, "Opus 5.6");
+        assert_eq!(with_choice("claude", models("claude", &None), "opus").len(), 3);
+        assert_eq!(with_choice("codex", vec![], "gpt-5.5").len(), 0);
+    }
+
+    #[test]
+    fn claude_labels_read_the_family_and_version() {
+        assert_eq!(claude_label("opus"), "Opus (latest)");
+        assert_eq!(claude_label("claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(claude_label("claude-sonnet-4-20250514"), "Sonnet 4");
+        assert_eq!(claude_label("claude-opus-4-1-20250805"), "Opus 4.1");
+        assert_eq!(claude_label("claude-fable-5-2"), "Fable 5.2");
+        assert_eq!(claude_label("claude-opus"), "claude-opus");
+        assert_eq!(claude_label("claude-opus-5-6-preview"), "claude-opus-5-6-preview");
+        assert_eq!(claude_label("opusplan"), "opusplan");
+    }
+
+    #[test]
     fn labels_name_the_provider_model_and_effort() {
         assert_eq!(label("claude", "claude-opus-5-5", "high"), "Claude · Opus 5.5 · high");
+        assert_eq!(label("claude", "opus", "high"), "Claude · Opus (latest) · high");
         assert_eq!(
             label("opencode", "opencode-go/glm-5.3", "high"),
             "OpenCode · opencode-go/glm-5.3 · high"
