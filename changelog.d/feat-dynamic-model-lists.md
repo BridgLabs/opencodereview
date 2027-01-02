@@ -10,5 +10,6 @@
   chosen before, such as Opus 5.5, stays the one reviews run on until you pick another.
 - Codex models and their efforts come from the Codex CLI's catalogue for your ChatGPT plan,
   read again every hour, so new models such as GPT-6.3 Astra show up without an update. A Codex
-  model your plan no longer lists falls back to Codex default.
+  model your plan no longer lists falls back to Codex default. With several ChatGPT accounts,
+  reviews skip the ones whose plan lacks the chosen model.
 - Update the Claude Code CLI to 2.1.358 and the Codex CLI to 0.180.0.
