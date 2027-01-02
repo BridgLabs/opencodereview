@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::providers::opencode_catalogue::{name_ok, Model};
@@ -20,6 +21,8 @@ const FALLBACK_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 /// The catalogue carries each model's instructions, so it runs to about a megabyte.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// After a failed read of the bundled catalogue, the next one waits this long.
+const RETRY: Duration = Duration::from_secs(300);
 
 fn effort_ok(effort: &str) -> bool {
     name_ok(effort, 32) && !UNUSABLE_EFFORTS.contains(&effort)
@@ -89,11 +92,11 @@ fn default_effort(efforts: &[String], preferred: Option<&str>) -> String {
 }
 
 /// `listed` after "Codex default", which takes the efforts every listed model takes, since Codex
-/// may pick any of them.
+/// may pick any of them; when they share none, it takes none and Codex picks the effort too.
 pub(crate) fn with_default(listed: Vec<Model>) -> Vec<Model> {
     let mut efforts = listed.first().map(|model| model.efforts.clone()).unwrap_or_default();
     efforts.retain(|effort| listed.iter().all(|model| model.efforts.contains(effort)));
-    if efforts.is_empty() {
+    if listed.is_empty() {
         efforts = FALLBACK_EFFORTS.iter().map(|effort| effort.to_string()).collect();
     }
     let default_effort = default_effort(&efforts, Some("medium"));
@@ -110,21 +113,42 @@ pub(crate) fn with_default(listed: Vec<Model>) -> Vec<Model> {
 /// The catalogue bundled with this image's Codex CLI, read once: the list offered before any
 /// ChatGPT account has one of its own. Empty where the CLI isn't installed (tests).
 pub(crate) fn bundled() -> Vec<Model> {
-    static BUNDLED: std::sync::OnceLock<Vec<Model>> = std::sync::OnceLock::new();
+    static BUNDLED: Mutex<Bundled> = Mutex::new(Bundled::Unread(None));
     if cfg!(test) {
         return Vec::new();
     }
-    BUNDLED
-        .get_or_init(|| {
-            let Ok(secret) = crate::sandbox::secret() else {
-                return Vec::new();
-            };
-            let home = std::env::temp_dir().join(format!("ocr-codex-catalogue-{secret}"));
-            let models = private_dir(&home).and_then(|()| read(&home, true)).unwrap_or_default();
-            let _ = std::fs::remove_dir_all(&home);
+    read_once(&BUNDLED, Instant::now(), || {
+        let home = std::env::temp_dir().join(format!("ocr-codex-catalogue-{}", crate::sandbox::secret()?));
+        let models = private_dir(&home).and_then(|()| read(&home, true));
+        let _ = std::fs::remove_dir_all(&home);
+        models
+    })
+}
+
+/// The bundled catalogue, or when the last failed read of it was.
+enum Bundled {
+    Unread(Option<Instant>),
+    Read(Vec<Model>),
+}
+
+/// `cache`'s catalogue, read with `read` until it succeeds once, at most every `RETRY`.
+fn read_once(cache: &Mutex<Bundled>, now: Instant, read: impl FnOnce() -> Result<Vec<Model>, String>) -> Vec<Model> {
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match &*cache {
+        Bundled::Read(models) => return models.clone(),
+        Bundled::Unread(Some(failed)) if now.saturating_duration_since(*failed) < RETRY => return Vec::new(),
+        Bundled::Unread(_) => {}
+    }
+    match read() {
+        Ok(models) => {
+            *cache = Bundled::Read(models.clone());
             models
-        })
-        .clone()
+        }
+        Err(_) => {
+            *cache = Bundled::Unread(Some(now));
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn private_dir(path: &Path) -> Result<(), String> {
@@ -244,10 +268,28 @@ mod tests {
         assert_eq!(models[0].efforts, ["low", "medium", "high"]);
         assert_eq!(models[0].default_effort, "medium");
         assert_eq!(models.len(), 3);
+        // Models that share no effort leave it to Codex.
+        let disjoint = with_default(parse(&json!({ "models": [
+            entry("a", 1, "list", &["low", "medium"], "low"),
+            entry("b", 2, "list", &["high", "xhigh"], "high"),
+        ]})));
+        assert!(disjoint[0].efforts.is_empty());
+        assert_eq!(disjoint[0].default_effort, "");
         // Without a catalogue, Codex default is still offered.
         let alone = with_default(Vec::new());
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].efforts, FALLBACK_EFFORTS);
+    }
+
+    #[test]
+    fn a_failed_bundled_read_is_tried_again_and_a_good_one_is_kept() {
+        let cache = Mutex::new(Bundled::Unread(None));
+        let now = Instant::now();
+        let models = parse(&json!({ "models": [entry("a", 1, "list", &["low"], "low")] }));
+        assert!(read_once(&cache, now, || Err("timed out".into())).is_empty());
+        assert!(read_once(&cache, now + RETRY / 2, || panic!("read too soon")).is_empty());
+        assert_eq!(read_once(&cache, now + RETRY, || Ok(models.clone())), models);
+        assert_eq!(read_once(&cache, now + RETRY * 9, || panic!("read again")), models);
     }
 
     #[test]
