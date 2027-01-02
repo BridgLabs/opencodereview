@@ -125,7 +125,7 @@ fn store_auth(db_handle: &Db, account: Option<i64>, raw: &str) -> Result<(), Str
     // The models this account's plan offers, read in the background; until then the last list or
     // the catalogue bundled with the CLI stands.
     thread::spawn(move || {
-        let _ = crate::accounts::codex_models::refresh(id);
+        let _ = crate::accounts::codex_models::refresh_signed_in(id);
     });
     Ok(())
 }

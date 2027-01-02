@@ -1,23 +1,119 @@
 //! The models each ChatGPT account's plan offers, as `codex debug models` lists them with its
 //! sign-in, kept beside the sign-in as `codex/models.json` for the server only: runners never
 //! receive it. A list is read at sign-in, again once it is an hour old, and on Refresh models.
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::providers::opencode_catalogue::Model;
 
 const FRESH: Duration = Duration::from_secs(3600);
+/// After a failed read, the next one in the background waits this long.
+const RETRY: Duration = Duration::from_secs(300);
 
 fn path(root: &Path, id: i64) -> std::path::PathBuf {
     root.join(id.to_string()).join("codex/models.json")
 }
 
-/// Reads the models of the ChatGPT account `id` with its sign-in and stores them. Codex renews an
-/// old sign-in when it starts; the renewed one is kept unless a review stored a newer one meanwhile.
+/// The reads of the accounts' lists: one at a time for each account, since two that renew the same
+/// sign-in would spend its refresh token twice.
+struct Reads(Mutex<BTreeMap<i64, Attempt>>, Condvar);
+
+#[derive(Default)]
+struct Attempt {
+    running: bool,
+    /// Why the last read failed and when; None after one that succeeded.
+    failed: Option<(Instant, String)>,
+}
+
+static READS: Reads = Reads(Mutex::new(BTreeMap::new()), Condvar::new());
+
+/// A read in progress. Dropping it ends the read, even when it panics.
+struct Running<'a> {
+    reads: &'a Reads,
+    id: i64,
+    result: Result<(), String>,
+}
+
+impl Running<'_> {
+    fn run(mut self, read: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.result = read();
+        self.result.clone()
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let failed = self.result.clone().err().map(|error| (Instant::now(), error));
+        self.reads.lock().insert(self.id, Attempt { running: false, failed });
+        self.reads.1.notify_all();
+    }
+}
+
+impl Reads {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<i64, Attempt>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Starts a read of `id`, or None while another one runs.
+    fn start(&self, id: i64) -> Option<Running<'_>> {
+        let mut reads = self.lock();
+        let attempt = reads.entry(id).or_default();
+        if attempt.running {
+            return None;
+        }
+        attempt.running = true;
+        Some(Running {
+            reads: self,
+            id,
+            result: Err("Reading the Codex models stopped".into()),
+        })
+    }
+
+    /// The result of `id`'s read, once it ends.
+    fn wait(&self, id: i64) -> Result<(), String> {
+        let mut reads = self.lock();
+        while reads.get(&id).is_some_and(|attempt| attempt.running) {
+            reads = self.1.wait(reads).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        match reads.get(&id).and_then(|attempt| attempt.failed.as_ref()) {
+            Some((_, error)) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn failed_recently(&self, id: i64, now: Instant) -> bool {
+        self.lock()
+            .get(&id)
+            .and_then(|attempt| attempt.failed.as_ref())
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) < RETRY)
+    }
+}
+
+/// Reads and stores the models of the ChatGPT account `id` now, or joins the read already running.
 pub(crate) fn refresh(id: i64) -> Result<(), String> {
+    match READS.start(id) {
+        Some(running) => running.run(|| read(id)),
+        None => READS.wait(id),
+    }
+}
+
+/// [`refresh`] for an account that just signed in: a read already running used its old sign-in, so
+/// this one starts after it.
+pub(crate) fn refresh_signed_in(id: i64) -> Result<(), String> {
+    loop {
+        if let Some(running) = READS.start(id) {
+            return running.run(|| read(id));
+        }
+        let _ = READS.wait(id);
+    }
+}
+
+/// Codex renews an old sign-in when it starts; the renewed one is kept unless a review stored a
+/// newer one meanwhile.
+fn read(id: i64) -> Result<(), String> {
     if cfg!(test) {
         return Err("Codex's model list is not read in tests".into());
     }
@@ -41,23 +137,34 @@ pub(crate) fn refresh(id: i64) -> Result<(), String> {
 }
 
 /// Refreshes, each in the background, the lists of the accounts in `ids` that are missing or an
-/// hour old. An account already being refreshed is left to that refresh.
+/// hour old, leaving out an account being read or whose last read failed less than `RETRY` ago.
 pub(crate) fn refresh_stale(ids: &[i64]) {
-    static RUNNING: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
     let root = super::root();
-    for id in ids.iter().copied().filter(|id| stale(&root, *id, SystemTime::now())) {
-        {
-            let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !running.get_or_insert_with(HashSet::new).insert(id) {
-                continue;
-            }
+    for id in ids.iter().copied() {
+        if !stale(&root, id, SystemTime::now()) || READS.failed_recently(id, Instant::now()) {
+            continue;
         }
-        std::thread::spawn(move || {
-            let _ = refresh(id);
-            let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            running.get_or_insert_with(HashSet::new).remove(&id);
-        });
+        if let Some(running) = READS.start(id) {
+            std::thread::spawn(move || running.run(|| read(id)));
+        }
     }
+}
+
+/// Whether the ChatGPT account `id` can run `model`: its stored list names it. Codex default runs
+/// on every account, and an account without a readable list is not ruled out; its CLI decides.
+pub(crate) fn offers(id: i64, model: &str) -> bool {
+    offers_under(&super::root(), id, model)
+}
+
+fn offers_under(root: &Path, id: i64, model: &str) -> bool {
+    model == crate::providers::codex_catalogue::DEFAULT_MODEL
+        || stored(root, id).is_none_or(|models| models.iter().any(|listed| listed.id == model))
+}
+
+fn stored(root: &Path, id: i64) -> Option<Vec<Model>> {
+    let raw = fs::read_to_string(path(root, id)).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    serde_json::from_value(value["models"].clone()).ok()
 }
 
 fn stale(root: &Path, id: i64, now: SystemTime) -> bool {
@@ -82,12 +189,7 @@ fn models_under(root: &Path, ids: &[i64]) -> Vec<Model> {
         if !signed_in {
             continue;
         }
-        let listed = fs::read_to_string(path(root, *id))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|value| serde_json::from_value::<Vec<Model>>(value["models"].clone()).ok())
-            .unwrap_or_default();
-        for model in listed {
+        for model in stored(root, *id).unwrap_or_default() {
             let usable = crate::providers::codex_catalogue::shape_ok(&model.id, "")
                 && model.id != crate::providers::codex_catalogue::DEFAULT_MODEL
                 && model
@@ -150,11 +252,39 @@ mod tests {
             ["gpt-6.3-astra", "gpt-5.5", "gpt-6-luna"]
         );
         assert!(models_under(&root, &[3]).is_empty());
+        // An account runs only the models its own list names; one without a list is not ruled out.
+        assert!(offers_under(&root, 2, "gpt-6-luna"));
+        assert!(!offers_under(&root, 1, "gpt-6-luna"));
+        assert!(offers_under(&root, 1, "default"));
+        assert!(offers_under(&root, 4, "gpt-6-luna"));
         // A list is read again once it is an hour old, and when there is none.
         let now = SystemTime::now();
         assert!(!stale(&root, 1, now));
         assert!(stale(&root, 1, now + FRESH));
         assert!(stale(&root, 4, now));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn one_read_runs_per_account_and_a_failed_one_waits_before_the_next() {
+        let reads = Reads(Mutex::new(BTreeMap::new()), Condvar::new());
+        let running = reads.start(1).unwrap();
+        assert!(reads.start(1).is_none());
+        assert!(reads.start(2).is_some());
+        // Another caller joins the running read and gets its result.
+        std::thread::scope(|scope| {
+            let joined = scope.spawn(|| reads.wait(1));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!joined.is_finished());
+            assert_eq!(running.run(|| Err("unreachable".into())), Err("unreachable".into()));
+            assert_eq!(joined.join().unwrap(), Err("unreachable".into()));
+        });
+        let now = Instant::now();
+        assert!(reads.failed_recently(1, now));
+        assert!(!reads.failed_recently(1, now + RETRY));
+        // A read that succeeds clears the failure.
+        assert_eq!(reads.start(1).unwrap().run(|| Ok(())), Ok(()));
+        assert!(!reads.failed_recently(1, now));
+        assert_eq!(reads.wait(1), Ok(()));
     }
 }
