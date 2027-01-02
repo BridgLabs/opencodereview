@@ -31,7 +31,7 @@ set -eu
 for arg in "$@"; do
   if [ "$arg" = --version ]; then printf '0.0.1 (Claude Code)\n'; exit 0; fi
 done
-model=claude-opus-5-5
+model=opus
 while [ "$#" -gt 0 ]; do
   case "$1" in --model) model="$2"; shift ;; esac
   shift

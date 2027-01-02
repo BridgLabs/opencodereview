@@ -11,7 +11,7 @@ import uuid
 
 IMAGE = os.environ.get("OCR_SMOKE_IMAGE", "opencodereview-runner:local")
 ENGINE = os.environ.get("OCR_CONTAINER_ENGINE", "docker")
-MODEL = "claude-opus-5-5"
+MODEL = "opus"
 ENGINE_VERSION = ""
 PREFIX = "ocr-runner-smoke-" + uuid.uuid4().hex[:10]
 containers, networks, volumes = [], [], []

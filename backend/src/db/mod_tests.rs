@@ -2254,14 +2254,29 @@ fn review_engines_default_per_provider_and_reject_unknown_choices() {
     let db = Db::for_test().open().unwrap();
     assert_eq!(
         db.review_engine("claude").unwrap(),
-        ("claude-opus-5-5".to_string(), "medium".to_string())
+        ("opus".to_string(), "medium".to_string())
     );
-    db.save_review_engine("codex", "gpt-5.5", "high").unwrap();
+    // A Claude model saved when the list named exact models is still the one reviews run on.
+    db.save_setting_value("review_engine_claude", r#"{"model":"claude-opus-5-5","effort":"high"}"#)
+        .unwrap();
+    assert_eq!(
+        db.review_engine("claude").unwrap(),
+        ("claude-opus-5-5".to_string(), "high".to_string())
+    );
+    db.save_review_engine("claude", "claude-opus-5-6", "").unwrap();
+    assert_eq!(
+        db.review_engine("claude").unwrap(),
+        ("claude-opus-5-6".to_string(), "medium".to_string())
+    );
+    assert!(db.save_review_engine("claude", "bad model", "").is_err());
+    // Tests run no Codex CLI, so Codex offers only its default until an account lists models.
+    db.save_review_engine("codex", "default", "high").unwrap();
     assert_eq!(
         db.review_engine("codex").unwrap(),
-        ("gpt-5.5".to_string(), "high".to_string())
+        ("default".to_string(), "high".to_string())
     );
-    assert!(db.save_review_engine("codex", "gpt-5.5", "ultra").is_err());
+    assert!(db.save_review_engine("codex", "default", "ultra").is_err());
+    assert!(db.save_review_engine("codex", "gpt-5.5", "high").is_err());
     assert!(db.save_review_engine("gemini", "claude-opus-5-5", "").is_err());
     // A choice the app no longer offers falls back to the provider's default.
     db.save_setting_value("review_engine_codex", r#"{"model":"gone","effort":""}"#)

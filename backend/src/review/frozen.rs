@@ -552,6 +552,15 @@ pub(super) fn execute(
                 if account.provider == "claude" {
                     if let Ok(transcript) = fs::read_to_string(paths.transcript) {
                         crate::accounts::usage::observe_claude(account.id, &transcript);
+                        // An alias such as `opus` shows the exact model it ran on.
+                        if let (Some(ran), true) = (
+                            crate::providers::claude::init_model(&transcript),
+                            inputs.db_handle.is_some(),
+                        ) {
+                            let (_, effort) = engine_for(inputs, "claude");
+                            let label = crate::providers::engines::label("claude", &ran, &effort);
+                            let _ = accounts_db(inputs).and_then(|db| db.set_review_run_model(inputs.run_id, &label));
+                        }
                     }
                 }
                 let _ = accounts_db(inputs)?.mark_ai_account_used(account.id);

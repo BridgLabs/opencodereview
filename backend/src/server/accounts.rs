@@ -104,11 +104,14 @@ fn cli_command(provider: &str) -> &str {
 pub(crate) fn review_engines(state: &SharedState) -> Result<serde_json::Value, String> {
     use crate::providers::engines;
     with_db_read_raw(state, |db| {
+        // ChatGPT accounts' lists an hour old are read again in the background for the next look.
+        crate::accounts::codex_models::refresh_stale(&db.review_accounts("codex")?);
         engines::PROVIDERS
             .iter()
             .map(|(provider, name)| {
                 let (model, effort) = db.review_engine(provider)?;
-                let models = engines::models(provider, &db.engine_plans(provider)?)
+                let models = engines::models(provider, &db.engine_plans(provider)?);
+                let models = engines::with_choice(provider, models, &model)
                     .into_iter()
                     .map(|entry| {
                         serde_json::json!({
@@ -131,6 +134,35 @@ pub(crate) fn review_engines(state: &SharedState) -> Result<serde_json::Value, S
             .collect::<Result<Vec<_>, String>>()
             .map(serde_json::Value::Array)
     })
+}
+
+/// Reads every model list again now: each ChatGPT account's Codex catalogue, OpenCode's lists on
+/// opencode.ai and each Cursor account's models. A list that can't be read keeps the last one.
+pub(crate) fn refresh_review_models(request: &Request, state: &SharedState) -> Result<serde_json::Value, String> {
+    require_trusted_origin(request)?;
+    let (codex, cursor, opencode) = with_db_read_raw(state, |db| {
+        Ok((
+            db.review_accounts("codex")?,
+            db.review_accounts("cursor")?,
+            db.opencode_plans()?.is_some(),
+        ))
+    })?;
+    let mut failed = Vec::new();
+    for id in codex {
+        if crate::accounts::codex_models::refresh(id).is_err() {
+            failed.push("ChatGPT");
+        }
+    }
+    if opencode && crate::providers::opencode_catalogue::refresh_now().is_err() {
+        failed.push("OpenCode");
+    }
+    for id in cursor {
+        if super::cursor_auth::refresh_cursor_models(id).is_err() {
+            failed.push("Cursor");
+        }
+    }
+    failed.dedup();
+    Ok(serde_json::json!({ "engines": review_engines(state)?, "failed": failed }))
 }
 
 #[derive(serde::Deserialize)]

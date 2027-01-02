@@ -404,8 +404,8 @@ impl Database {
     pub(crate) fn engine_plans(&self, provider: &str) -> Result<crate::providers::engines::Plans, String> {
         match provider {
             "opencode" => self.opencode_plans(),
-            "cursor" => {
-                let accounts = self.cursor_review_accounts()?;
+            "cursor" | "codex" => {
+                let accounts = self.review_accounts(provider)?;
                 Ok((!accounts.is_empty()).then(|| accounts.iter().map(i64::to_string).collect()))
             }
             _ => Ok(None),

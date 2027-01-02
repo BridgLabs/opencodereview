@@ -25,7 +25,7 @@ const FRESH: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(300);
 
 /// One model reviews can run on, as `<provider>/<model>`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Model {
     pub id: String,
     pub label: String,
@@ -33,7 +33,9 @@ pub(crate) struct Model {
     pub default_effort: String,
 }
 
-fn name_ok(value: &str, max: usize) -> bool {
+/// Whether `value` is a plain lowercase name: letters, digits, `.`, `-` and `_`, not starting
+/// with `.` or `-`, at most `max` bytes.
+pub(crate) fn name_ok(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len())
         && value
             .bytes()
@@ -224,6 +226,21 @@ fn refreshed(
     reading.1 = Some(fetch());
     drop(reading);
     lock(cache).answer()
+}
+
+/// [`models`], asking opencode.ai now even when the list read last is still fresh: the Refresh
+/// models action. While another caller is reading it, that read's list is the answer.
+pub(crate) fn refresh_now() -> Result<Vec<Model>, String> {
+    if cfg!(test) {
+        return Err("OpenCode's model list is not read in tests".into());
+    }
+    {
+        let mut cache = lock(&CACHE.0);
+        if !cache.refreshing {
+            cache.next = None;
+        }
+    }
+    models()
 }
 
 /// The list already read, without asking opencode.ai.

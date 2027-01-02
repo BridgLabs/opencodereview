@@ -62,10 +62,13 @@ pub(crate) fn exec_args(workdir: &Path, last_message: &Path, model: &str, effort
     if model != "default" {
         args.extend(["-m".into(), OsString::from(model)]);
     }
-    args.extend([
-        "-c".into(),
-        OsString::from(format!("model_reasoning_effort=\"{effort}\"")),
-    ]);
+    // A model without reasoning efforts takes none.
+    if !effort.is_empty() {
+        args.extend([
+            "-c".into(),
+            OsString::from(format!("model_reasoning_effort=\"{effort}\"")),
+        ]);
+    }
     args.extend([
         OsString::from("-C"),
         workdir.as_os_str().to_owned(),

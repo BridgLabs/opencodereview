@@ -43,6 +43,7 @@ pub(crate) fn route(request: Request, state: SharedState) -> Response {
         ("POST", "/accounts/order") => reorder_accounts(&request, &state),
         ("GET", "/review-engines") => review_engines(&state),
         ("POST", "/review-engines") => save_review_engine(&request, &state),
+        ("POST", "/review-engines/refresh") => refresh_review_models(&request, &state),
         ("POST", "/auth/github/start") => start_github_auth(&request, &state),
         ("POST", "/auth/github/cancel") => cancel_github_auth(&request, &state),
         ("GET", "/auth/github/events") => github_auth_events(&request, &state),

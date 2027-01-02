@@ -122,6 +122,25 @@ fn account_details(
     Ok((listed, email))
 }
 
+/// Lists the models of the Cursor account `id` again with its stored sign-in or key, and keeps them.
+pub(crate) fn refresh_cursor_models(id: i64) -> Result<(), String> {
+    let raw = fs::read_to_string(crate::accounts::cursor_auth_path(id)).map_err(|_| "Not signed in")?;
+    if !crate::providers::cursor::usable(&raw, crate::db::now_millis()) {
+        return Err("Cursor sign-in expired".into());
+    }
+    let home = private_home("ocr-cursor-models")?;
+    let key = crate::providers::cursor::key(&raw);
+    let listed = match crate::providers::cursor::session_auth(&raw) {
+        Some(session) if key.is_none() => fs::create_dir_all(home.join("config/cursor"))
+            .and_then(|()| fs::write(home.join("config/cursor/auth.json"), session))
+            .map_err(|error| error.to_string()),
+        _ => Ok(()),
+    }
+    .and_then(|()| account_details(&home, key.as_deref(), &AtomicBool::new(false)));
+    let _ = fs::remove_dir_all(&home);
+    crate::accounts::store_cursor_models(id, &listed?.0)
+}
+
 /// Saves `raw` and its models to `account` (a re-sign-in) or to a new Cursor account named `label`.
 fn store_account(
     db_handle: &Db,
