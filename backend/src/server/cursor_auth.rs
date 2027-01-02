@@ -89,20 +89,23 @@ fn private_home(prefix: &str) -> Result<std::path::PathBuf, String> {
     Ok(home)
 }
 
-/// The models and email of the account signed in at `home` (or with `key`): an account the CLI
-/// can't list models for is not signed in.
-fn account_details(
+/// The Cursor CLI for the account signed in at `home`, or with `key`.
+fn cursor_as(home: &std::path::Path, key: Option<&str>) -> Command {
+    let mut command = cursor(home);
+    if let Some(key) = key {
+        command.env(crate::providers::cursor::KEY_ENV, key);
+    }
+    command
+}
+
+/// The models of the account signed in at `home` (or with `key`): an account the CLI can't list
+/// models for is not signed in.
+fn account_models(
     home: &std::path::Path,
     key: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<(Vec<crate::providers::cursor::ListedModel>, Option<String>), String> {
-    let with_key = |mut command: Command| {
-        if let Some(key) = key {
-            command.env(crate::providers::cursor::KEY_ENV, key);
-        }
-        command
-    };
-    let mut models = with_key(cursor(home));
+) -> Result<Vec<crate::providers::cursor::ListedModel>, String> {
+    let mut models = cursor_as(home, key);
     models.arg("models");
     let (status, listed, errors) = bounded_cli_output(models, cancel, CLI_TIMEOUT, "Cursor")?;
     let listed = crate::providers::cursor::listed_models(&strip_terminal(&listed));
@@ -113,7 +116,17 @@ fn account_details(
             "Signed in to Cursor, but could not read the models of its plan. Start again.".into()
         });
     }
-    let mut about = with_key(cursor(home));
+    Ok(listed)
+}
+
+/// [`account_models`] and the account's email.
+fn account_details(
+    home: &std::path::Path,
+    key: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(Vec<crate::providers::cursor::ListedModel>, Option<String>), String> {
+    let listed = account_models(home, key, cancel)?;
+    let mut about = cursor_as(home, key);
     about.args(["about", "--format", "json"]);
     let email = bounded_cli_output(about, cancel, CLI_TIMEOUT, "Cursor")
         .ok()
@@ -136,9 +149,17 @@ pub(crate) fn refresh_cursor_models(id: i64) -> Result<(), String> {
             .map_err(|error| error.to_string()),
         _ => Ok(()),
     }
-    .and_then(|()| account_details(&home, key.as_deref(), &AtomicBool::new(false)));
+    .and_then(|()| account_models(&home, key.as_deref(), &AtomicBool::new(false)));
+    // A sign-in the CLI renewed is kept, as after a review stage, unless a newer one was stored.
+    if key.is_none() {
+        let renewed = stored_login(&home).ok().filter(|renewed| *renewed != raw);
+        let unchanged = fs::read_to_string(crate::accounts::cursor_auth_path(id)).is_ok_and(|stored| stored == raw);
+        if let (Some(renewed), true) = (renewed, unchanged) {
+            let _ = crate::accounts::store_cursor_auth(id, &renewed);
+        }
+    }
     let _ = fs::remove_dir_all(&home);
-    crate::accounts::store_cursor_models(id, &listed?.0)
+    crate::accounts::store_cursor_models(id, &listed?)
 }
 
 /// Saves `raw` and its models to `account` (a re-sign-in) or to a new Cursor account named `label`.
@@ -203,11 +224,8 @@ pub(crate) fn save_cursor_key(request: &Request, state: &SharedState) -> Result<
     Ok(serde_json::json!({ "ok": true }))
 }
 
-/// The browser sign-in the CLI stored at `home`, with its account's models and email.
-fn signed_in(
-    home: &std::path::Path,
-    cancel: &AtomicBool,
-) -> Result<(String, Vec<crate::providers::cursor::ListedModel>, Option<String>), String> {
+/// The browser sign-in the CLI stored at `home`.
+fn stored_login(home: &std::path::Path) -> Result<String, String> {
     let stored = crate::sandbox::runner::read_output(
         &home.join("config/cursor/auth.json"),
         crate::providers::cursor::MAX_AUTH_BYTES as u64,
@@ -215,7 +233,15 @@ fn signed_in(
     .ok()
     .flatten()
     .ok_or("Cursor sign-in did not finish. Start again.")?;
-    let raw = crate::providers::cursor::login_auth(&stored)?;
+    crate::providers::cursor::login_auth(&stored)
+}
+
+/// The browser sign-in the CLI stored at `home`, with its account's models and email.
+fn signed_in(
+    home: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<(String, Vec<crate::providers::cursor::ListedModel>, Option<String>), String> {
+    let raw = stored_login(home)?;
     let (models, email) = account_details(home, None, cancel)?;
     Ok((raw, models, email))
 }
